@@ -26,6 +26,17 @@ fn authenticated_economic_snapshot_matches_independent_replays_and_restores_all_
     fixture.push(1, BlockType::Epoch, 1_595_434_049, |_| {});
     sign(0, fixture.blocks.last_mut().unwrap());
     let foreign_marker = fixture.blocks.last().unwrap().clone();
+    // A completed payment makes the foreign epoch a causal prerequisite of
+    // creator bootstrap exit, independent of cross-account hash traversal order.
+    let burn = fixture.push(1, BlockType::Burn, 1_595_434_049, |block| {
+        block.brn_spent += 1;
+        block.link = destination(0);
+    });
+    let causal_burn = fixture.blocks.last().unwrap().clone();
+    fixture.push(0, BlockType::Receive, 1_595_434_049, |block| {
+        block.trst_balance += 1;
+        block.link = burn;
+    });
     // Epoch markers precede bootstrap exit; selection follows it.
     fixture.push(0, BlockType::Endorse, 1_595_434_049, |block| {
         block.brn_spent += 1;
@@ -115,6 +126,10 @@ fn authenticated_economic_snapshot_matches_independent_replays_and_restores_all_
     assert_eq!(imported.anchor().hash(), anchor.hash());
     assert_eq!(imported.certificate(), &certificate);
     let mut cursor = imported.history_cursor(&address(1)).unwrap().unwrap();
+    assert_eq!(cursor.next().unwrap().hash, causal_burn.hash);
+    cursor
+        .accept(&[bincode::serialize(&causal_burn).unwrap()])
+        .unwrap();
     let requested = cursor.next().unwrap().hash;
     assert_eq!(requested, foreign_marker.hash);
     let mut wrong_signer = foreign_marker.clone();

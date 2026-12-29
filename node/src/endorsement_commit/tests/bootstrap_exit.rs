@@ -147,14 +147,18 @@ fn manual_creator_verification_continues_after_fifty_identities() {
     for seed in 0..51 {
         let address =
             burst_crypto::derive_address(&burst_crypto::keypair_from_seed(&[seed; 32]).public);
-        let mut account = burst_store::account::AccountInfo::unopened(address);
+        let mut account = if seed == 0 {
+            crate::genesis_state::account_to_write(None, address, genesis.hash).unwrap()
+        } else {
+            burst_store::account::AccountInfo::unopened(address)
+        };
         account.state = burst_types::WalletState::Verified;
-        if seed == 0 {
-            account.head = genesis.hash;
-        }
         batch.put_account_info(&account, false).unwrap();
     }
     crate::bootstrap_phase::initialize(&mut batch, &params).unwrap();
+    batch.commit().unwrap();
+    let mut batch = store.tx_begin_write().unwrap();
+    let creator_info = batch.get_account(&genesis.account).unwrap();
     let mut block = endorsement();
     let target = burst_crypto::keypair_from_seed(&[99; 32]);
     block.link = BlockHash::new(target.public.0);
@@ -164,7 +168,8 @@ fn manual_creator_verification_continues_after_fifty_identities() {
     let mut orchestrator = VerificationOrchestrator::new();
     let mut brn = BrnEngine::new();
     let mut trst = TrstEngine::new();
-    crate::ledger_updater::stage_block(&mut batch, &block, None, 0, None, None).unwrap();
+    crate::ledger_updater::stage_block(&mut batch, &block, Some(&creator_info), 0, None, None)
+        .unwrap();
     apply(
         &mut batch,
         &block,

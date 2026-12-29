@@ -1024,7 +1024,18 @@ mod tests {
 
     #[test]
     fn unsupported_versions_are_rejected_before_publication() {
-        for version in [0, CURRENT_BLOCK_VERSION + 1, u8::MAX] {
+        for (version, reason) in [
+            (0, "unsupported block version"),
+            (
+                burst_ledger::account_authority::AUTHORITY_BLOCK_VERSION,
+                "account key rotation is not enabled on this network",
+            ),
+            (
+                burst_ledger::account_authority::AUTHORITY_BLOCK_VERSION + 1,
+                "unsupported block version",
+            ),
+            (u8::MAX, "unsupported block version"),
+        ] {
             let mut processor = BlockProcessor::new(0, burst_types::BlockHash::new([1; 32]));
             processor.set_verify_signatures(false);
             processor.set_validate_timestamps(false);
@@ -1034,7 +1045,7 @@ mod tests {
             block.hash = block.compute_hash();
             assert_eq!(
                 processor.process(&block, &mut frontier),
-                ProcessResult::Rejected("unsupported block version".into())
+                ProcessResult::Rejected(reason.into())
             );
             assert!(frontier.get_head(&block.account).is_none());
             assert_eq!(processor.unchecked_count(), 0);
