@@ -170,7 +170,7 @@ mod tests {
                 params_hash: burst_types::BlockHash::new([3; 32]),
                 network_id: NetworkId::Dev,
                 peering_port: 27076,
-                block_version: burst_ledger::CURRENT_BLOCK_VERSION,
+                block_version: burst_ledger::SUPPORTED_BLOCK_VERSION,
                 wire_version: burst_types::PROTOCOL_VERSION,
             },
             key.private,

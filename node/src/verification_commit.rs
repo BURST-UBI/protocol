@@ -680,6 +680,7 @@ pub(crate) fn mark_wallet_verified(
     now: Timestamp,
     brn: &mut BrnEngine,
     trst: &mut TrstEngine,
+    initial_grant: u128,
 ) -> Result<(), String> {
     let mut account = match batch.get_account(wallet) {
         Ok(account) => account,
@@ -710,7 +711,7 @@ pub(crate) fn mark_wallet_verified(
         }
         restore_pending(batch, trst)?;
     }
-    mark_account_verified(&mut account, now, brn)?;
+    mark_account_verified(&mut account, now, brn, initial_grant)?;
     batch.put_account(&account).map_err(|e| e.to_string())
 }
 
@@ -745,19 +746,22 @@ pub(crate) fn mark_account_verified(
     account: &mut AccountInfo,
     now: Timestamp,
     brn: &mut BrnEngine,
+    initial_grant: u128,
 ) -> Result<(), String> {
     let wallet = &account.address;
-    if matches!(
-        account.state,
-        WalletState::Revoked | WalletState::Deactivated
-    ) {
+    if account.verified_at.is_some()
+        || matches!(
+            account.state,
+            WalletState::Verified | WalletState::Revoked | WalletState::Deactivated
+        )
+    {
         brn.get_wallet_mut(wallet)
             .ok_or("frozen BRN history missing")?
             .resume_accrual(now);
     } else {
         // Reverification cannot erase unrelated outstanding stakes.
         let locked = brn.get_wallet(wallet).map_or(0, |state| state.total_staked);
-        let mut state = burst_brn::BrnWalletState::new(now);
+        let mut state = burst_brn::BrnWalletState::with_initial_grant(now, initial_grant);
         state.total_staked = locked;
         brn.track_wallet(wallet.clone(), state);
     }
@@ -878,7 +882,14 @@ fn settle(
                     return Err("verification settlement target mismatch".into());
                 }
                 if result == VerificationResult::Verified {
-                    mark_wallet_verified(batch, &wallet, context.timestamp, brn, trst)?;
+                    mark_wallet_verified(
+                        batch,
+                        &wallet,
+                        context.timestamp,
+                        brn,
+                        trst,
+                        params.initial_verified_brn,
+                    )?;
                     if !matches!(
                         context.authority,
                         SettlementAuthority::CertifiedDeadline { .. }
@@ -2499,6 +2510,7 @@ mod tests {
                     test_time(1200),
                     &mut brn,
                     &mut trst,
+                    0,
                 )
                 .unwrap();
                 assert_eq!(batch.get_account(&address(6)).unwrap().trst_balance, 10_000);
@@ -2891,6 +2903,7 @@ mod tests {
             test_time(2200),
             &mut fixture.brn,
             &mut fixture.trst,
+            0,
         )
         .unwrap();
         crate::ledger_updater::persist_economics(&mut batch, &fixture.brn, &fixture.trst).unwrap();
@@ -2975,6 +2988,7 @@ mod tests {
                 test_time(2200),
                 &mut brn,
                 &mut trst,
+                0,
             )
             .unwrap();
             crate::ledger_updater::persist_economics(&mut batch, &brn, &trst).unwrap();

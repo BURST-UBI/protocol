@@ -28,6 +28,8 @@ pub(crate) const MAX_ANCESTRY_BLOCKS: usize = 256;
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct OfflinePaymentContext {
     #[serde(default)]
+    pub(crate) authority: Option<burst_ledger::account_authority::AccountAuthority>,
+    #[serde(default)]
     pub(crate) ancestry: Vec<StateBlock>,
     pub(crate) account: WalletAddress,
     pub(crate) state: AccountState,
@@ -120,6 +122,35 @@ fn payment_kind(kind: &BlockType) -> bool {
 }
 
 impl OfflinePaymentContext {
+    pub(crate) fn check_keys(&self, keys: &KeyPair) -> Result<(), WalletError> {
+        let expected = match &self.authority {
+            Some(authority) => authority.public_key.clone(),
+            None => burst_types::PublicKey(
+                burst_crypto::decode_address(self.account.as_str())
+                    .ok_or_else(|| WalletError::Signing("invalid offline account".into()))?,
+            ),
+        };
+        if keys.public != expected
+            || burst_crypto::public_from_private(&keys.private) != keys.public
+        {
+            return Err(WalletError::Signing(
+                "offline key differs from selected account authority".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn bind_authority(&self, block: &mut StateBlock) -> Result<(), WalletError> {
+        block.account = self.account.clone();
+        if let Some(authority) = &self.authority {
+            block
+                .set_account_authority(authority)
+                .map_err(|e| WalletError::Signing(e.into()))?;
+        }
+        block.hash = block.compute_hash();
+        Ok(())
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub fn save_payment(
         &self,
@@ -143,9 +174,8 @@ impl OfflinePaymentContext {
         origin: TxHash,
     ) -> Result<StateBlock, WalletError> {
         validate_ancestry(&self.account, self.state.head, &self.ancestry)?;
-        if burst_crypto::derive_address(&keys.public) != self.account
-            || transaction.sender() != &self.account
-        {
+        self.check_keys(keys)?;
+        if transaction.sender() != &self.account {
             return Err(WalletError::Signing(
                 "offline context, transaction and signing key must name the same account".into(),
             ));
@@ -171,6 +201,7 @@ impl OfflinePaymentContext {
             block.block_type = BlockType::Open;
             block.hash = block.compute_hash();
         }
+        self.bind_authority(&mut block)?;
         if !self.work.apply_to(&mut block, self.threshold) {
             return Err(WalletError::TransactionBuild(
                 "offline context has invalid work".into(),
@@ -207,16 +238,13 @@ pub(crate) fn validate_signed_action(block: &StateBlock) -> Result<(), WalletErr
 /// Check version, format, stored hash and account-key signature. Does not check
 /// proof of work, ledger eligibility or confirmation.
 pub(crate) fn validate_signed_block(block: &StateBlock) -> Result<(), WalletError> {
-    let public = burst_crypto::decode_address(block.account.as_str())
-        .ok_or_else(|| WalletError::Signing("invalid offline payment account".into()))?;
-    if block.version != burst_ledger::CURRENT_BLOCK_VERSION
-        || block.validate_format().is_err()
+    let public = block
+        .account_authority()
+        .map_err(|error| WalletError::Signing(error.into()))?
+        .public_key;
+    if block.validate_format().is_err()
         || block.hash != block.compute_hash()
-        || !burst_crypto::verify_signature(
-            block.hash.as_bytes(),
-            &block.signature,
-            &burst_types::PublicKey(public),
-        )
+        || !burst_crypto::verify_signature(block.hash.as_bytes(), &block.signature, &public)
     {
         return Err(WalletError::Signing(
             "invalid offline payment signature or format".into(),
@@ -260,10 +288,40 @@ mod tests {
     use super::*;
     use burst_types::Timestamp;
 
+    #[cfg(feature = "account-authority")]
+    #[test]
+    fn replacement_key_signs_offline_payments_for_stable_account() {
+        let old = burst_crypto::keypair_from_seed(&[31; 32]);
+        let new = burst_crypto::keypair_from_seed(&[32; 32]);
+        let mut context = context(&old);
+        context.authority = Some(burst_ledger::account_authority::AccountAuthority {
+            public_key: new.public.clone(),
+            generation: BlockHash::new([9; 32]),
+        });
+        let tx = Transaction::Burn(
+            build_burn_tx(
+                &context.account,
+                &context.account,
+                1,
+                burst_types::Timestamp::new(100),
+            )
+            .unwrap(),
+        );
+        assert!(context.sign(&old, &tx, TxHash::ZERO).is_err());
+        let block = context.sign(&new, &tx, TxHash::ZERO).unwrap();
+        assert_eq!(block.account, context.account);
+        assert_eq!(
+            block.account_authority().unwrap(),
+            context.authority.unwrap()
+        );
+        validate_signed_block(&block).unwrap();
+    }
+
     pub(super) fn context(keys: &KeyPair) -> OfflinePaymentContext {
         let account = burst_crypto::derive_address(&keys.public);
         let head = BlockHash::new([7; 32]);
         OfflinePaymentContext {
+            authority: None,
             ancestry: Vec::new(),
             account: account.clone(),
             state: AccountState {

@@ -4,6 +4,7 @@
 //! shared protocol transitions, including certified checkpoints. These ledger
 //! types do not replace node admission, consensus or authenticated recovery.
 
+pub mod account_authority;
 pub mod account_chain;
 pub mod error;
 pub mod frontier;
@@ -30,3 +31,10 @@ pub use legacy::ledger::{Ledger, LedgerSummary};
 pub use legacy::pruning::{CandidateCounts, PruningCandidates, PruningConfig};
 pub use snapshot::{AccountSnapshot, LedgerSnapshot};
 pub use state_block::{BlockType, StateBlock, CURRENT_BLOCK_VERSION};
+
+/// Highest account format understood by this build and advertised to peers.
+pub const SUPPORTED_BLOCK_VERSION: u8 = if account_authority::ACCOUNT_AUTHORITY_ENABLED {
+    account_authority::AUTHORITY_BLOCK_VERSION
+} else {
+    CURRENT_BLOCK_VERSION
+};

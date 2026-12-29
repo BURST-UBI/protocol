@@ -5,7 +5,7 @@ use burst_brn::state::{BrnWalletState, RateHistory};
 use burst_types::Timestamp;
 
 /// Calculate available BRN from rate history and the supplied wallet state.
-/// Includes pauses, burns and locked stakes, but does not deduct returned stakes
+/// Includes the recorded initial grant, pauses, burns and locked stakes, but does not deduct returned stakes
 /// awaiting acknowledgment. Use `spendable_balance_checked` for that deduction.
 pub fn compute_balance_from_state(
     state: &BrnWalletState,
@@ -21,7 +21,7 @@ pub fn compute_balance_from_state(
 ///
 /// `BRN = Σ(rate_i × duration_i) − total_burned − total_staked`
 ///
-/// Assumes uninterrupted accrual; excludes deactivation and pause history.
+/// Assumes uninterrupted accrual; excludes the initial grant, deactivation and pause history.
 /// Accrual overflow is an error; deductions beyond accrual display as zero.
 pub fn estimate_balance_with_history(
     verified_at: Timestamp,
@@ -44,7 +44,7 @@ pub fn estimate_balance_with_history(
 ///
 /// This is a simplified offline estimate that assumes a constant rate.
 /// Both estimates assume uninterrupted accrual. Use `compute_balance_from_state`
-/// with complete economic state to include pauses and stopped accrual. Neither
+/// with complete economic state to include the initial grant, pauses and stopped accrual. Neither
 /// helper authenticates that state or deducts unacknowledged stake releases.
 /// Accrual overflow is an error, not a saturated estimate.
 pub fn estimate_balance(

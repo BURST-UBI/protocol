@@ -168,6 +168,7 @@ run_group() {
       if (( ${#listing[@]} )); then
         printf '%s: test\n' "$name"
       else
+        printf 'Running %s test: %s\n' "$group" "$name" >&2
         if ! "${runner[@]}" "${node_tests[@]}" "$name" --exact --test-threads=1; then
           failures+=("$name")
         fi

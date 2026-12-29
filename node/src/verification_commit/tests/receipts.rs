@@ -211,6 +211,7 @@ fn pending_reward_invalidation_survives_recipient_reverification_and_restart() {
         test_time(1200),
         &mut f.brn,
         &mut f.trst,
+        0,
     )
     .unwrap();
     let pending = batch

@@ -43,13 +43,8 @@ pub(crate) fn prune_finalized(store: &LmdbStore) -> Result<usize, StoreError> {
         if block.hash != hash || block.compute_hash() != hash || block.validate_format().is_err() {
             return Err(invalid("cached fork identity or format mismatch"));
         }
-        let key = burst_crypto::decode_address(block.account.as_str())
-            .ok_or_else(|| invalid("cached fork signer is invalid"))?;
-        if !burst_crypto::verify_signature(
-            hash.as_bytes(),
-            &block.signature,
-            &burst_types::PublicKey(key),
-        ) {
+        let key = block.account_authority().map_err(invalid)?.public_key;
+        if !burst_crypto::verify_signature(hash.as_bytes(), &block.signature, &key) {
             return Err(invalid("cached fork signature is invalid"));
         }
         removed += usize::from(batch.prune_finalized_fork_candidate(
@@ -98,7 +93,9 @@ fn supports_governance(block: &StateBlock, network: NetworkId) -> bool {
         && block.block_type != burst_ledger::BlockType::GovernanceActivation
         && (!crate::governance_content::is_full(block)
             || crate::governance_content::enabled(network))
-        && (block.delegation_payload.is_empty()
+        && (block
+            .operation_payload()
+            .is_ok_and(|payload| payload.is_empty())
             || cfg!(test)
             || crate::release_policy::delegation(network))
 }
@@ -140,6 +137,11 @@ fn apply_candidate(
     admission_time: Option<Timestamp>,
     governance_input: Option<GovernanceInput<'_>>,
 ) -> Result<CandidateState, StoreError> {
+    if block.version == burst_ledger::account_authority::AUTHORITY_BLOCK_VERSION
+        && !crate::release_policy::account_authority(network)
+    {
+        return Err(invalid("account authority is not enabled on this network"));
+    }
     if governance_input.is_some() && !verification_enabled {
         return Err(invalid(
             "governance fork execution requires verification state",

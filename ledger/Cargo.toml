@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 description = "DAG block-lattice ledger — account chains, state blocks, pruning"
 
+[features]
+# Development format only. Network activation is a separate node release gate.
+experimental-account-authority = []
+
 [dependencies]
 burst-types = { workspace = true }
 burst-store = { workspace = true }

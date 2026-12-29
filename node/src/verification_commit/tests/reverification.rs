@@ -32,7 +32,7 @@ fn reverification_preserves_frozen_brn_and_outstanding_release_proofs() {
         assert!(state.has_more_releases(&[]));
         assert!(!state.has_more_releases(&selected));
         brn.track_wallet(wallet.clone(), state);
-        mark_account_verified(&mut account, Timestamp::new(200), &mut brn).unwrap();
+        mark_account_verified(&mut account, Timestamp::new(200), &mut brn, 0).unwrap();
         let restored = brn.get_wallet(&wallet).unwrap();
         assert_eq!(account.state, WalletState::Verified);
         assert_eq!(
@@ -365,4 +365,44 @@ fn signed_reverification_revision_case(unrelated: usize) {
         winner.hash
     );
     assert!(f.store.block_store().get_block(&losing.hash).is_err());
+}
+
+#[test]
+fn initial_grant_is_once_per_verified_wallet_even_after_zero_policy_changes() {
+    let address = address(99);
+    let mut account = burst_store::account::AccountInfo::unopened(address.clone());
+    let mut brn = BrnEngine::with_rate(0, Timestamp::EPOCH);
+    mark_account_verified(&mut account, Timestamp::new(10), &mut brn, 100).unwrap();
+    brn.get_wallet_mut(&address).unwrap().total_burned = 70;
+    mark_account_verified(&mut account, Timestamp::new(11), &mut brn, 200).unwrap();
+    assert_eq!(
+        brn.get_wallet(&address)
+            .unwrap()
+            .available_balance(&brn.rate_history, Timestamp::new(11)),
+        30
+    );
+    account.state = WalletState::Revoked;
+    brn.get_wallet_mut(&address)
+        .unwrap()
+        .stop_accrual(Timestamp::new(12));
+    mark_account_verified(&mut account, Timestamp::new(20), &mut brn, 0).unwrap();
+    assert_eq!(
+        brn.get_wallet(&address).unwrap().initial_verification_grant,
+        Some(100)
+    );
+    assert_eq!(
+        brn.get_wallet(&address)
+            .unwrap()
+            .available_balance(&brn.rate_history, Timestamp::new(20)),
+        30
+    );
+    let mut fresh = burst_store::account::AccountInfo::unopened(super::address(98));
+    mark_account_verified(&mut fresh, Timestamp::new(20), &mut brn, 0).unwrap();
+    mark_account_verified(&mut fresh, Timestamp::new(21), &mut brn, 100).unwrap();
+    assert_eq!(
+        brn.get_wallet(&fresh.address)
+            .unwrap()
+            .initial_verification_grant,
+        Some(0)
+    );
 }

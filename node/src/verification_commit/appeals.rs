@@ -119,7 +119,7 @@ pub(super) fn settle_review(
     restore_pending(batch, trst)?;
     if new_legitimate != appeal.previously_legitimate {
         if new_legitimate {
-            mark_wallet_verified(batch, &context.target, context.timestamp, brn, trst)?;
+            mark_wallet_verified(batch, &context.target, context.timestamp, brn, trst, 0)?;
             if !matches!(
                 context.authority,
                 SettlementAuthority::CertifiedDeadline { .. }

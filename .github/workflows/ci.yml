@@ -264,6 +264,7 @@ jobs:
           mkdir "$RUNNER_TEMP/burst-electorate"
           tar -xzf node/tests/fixtures/electorate-257.tar.gz -C "$RUNNER_TEMP/burst-electorate"
           echo "BURST_ELECTORATE_PREPARED=$RUNNER_TEMP/burst-electorate" >> "$GITHUB_ENV"
+          echo "BURST_ELECTORATE_REQUIRE_PREPARED=1" >> "$GITHUB_ENV"
       - run: bash tools/test-node.sh "${{ matrix.group }}"
         env:
           BURST_TEST_SLOW_SHARD: ${{ matrix.shard }}
@@ -389,7 +390,13 @@ jobs:
             cargo test -p burst-node --locked --features experimental-testnet --test confirmed_replay_network certified_selection_catches_up_after_payment_replay -- --exact --test-threads=1 || status=1
           fi
           if [[ "$INTEGRATION_TARGET" == '*' || "$INTEGRATION_TARGET" == 'governance_network' ]]; then
-            cargo test -p burst-node --locked --features experimental-testnet --test governance_network signed_governance_reaches_activation_and_replays_on_a_fresh_node -- --exact --test-threads=1 || status=1
+            export BURST_TEST_ARTIFACT_DIR="$RUNNER_TEMP/authority-fixtures"
+            if cargo test -p burst-node --locked --features experimental-testnet --test governance_network -- --test-threads=1; then
+              snapshot_input=$(find "$BURST_TEST_ARTIFACT_DIR" -name snapshot-input.json -type f -print -quit)
+              BURST_ROTATION_SNAPSHOT_INPUT="$snapshot_input" cargo test -p burst-node --locked --features experimental-testnet --test governance_network account_authority_survives_authenticated_snapshot_installation -- --ignored --exact --test-threads=1 || status=1
+            else
+              status=1
+            fi
           fi
           if [[ "$INTEGRATION_TARGET" == '*' || "$INTEGRATION_TARGET" == 'economic_snapshot_recovery' ]]; then
             cargo test -p burst-node --locked --features experimental-testnet --test economic_snapshot_recovery populated_legacy_governance_migrates_on_start_and_survives_second_restart -- --exact --test-threads=1 || status=1

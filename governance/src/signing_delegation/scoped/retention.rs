@@ -82,7 +82,7 @@ pub fn visit_references(
         visit(Reference::Proposal(*proposal))?;
     }
     if let Some(grant) = &entry.grant {
-        let recipient = burst_crypto::derive_address(&grant.delegate);
+        let recipient = grant.recipient()?;
         visit(Reference::Account(&recipient))?;
         visit(Reference::Grant(
             grant_id.ok_or("missing verified grant identity")?,

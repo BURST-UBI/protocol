@@ -83,6 +83,7 @@ pub async fn handle_brn_components(
         };
         Ok(serde_json::json!({
             "account": req.account, "verified_at": wallet.verified_at.as_secs(),
+            "initial_verification_grant": wallet.initial_verification_grant.map(|amount| amount.to_string()),
             "total_burned": wallet.total_burned.to_string(), "total_staked": wallet.total_staked.to_string(),
             "release_sources": wallet.release_sources(burst_ledger::state_block::MAX_RELEASE_SOURCES).iter().map(ToString::to_string).collect::<Vec<_>>(),
             "accrual_active": wallet.accrual_active,
@@ -1099,6 +1100,23 @@ fn online_signing_phase(
     }
 }
 
+fn isolated_creator_signing_allowed(
+    network: burst_types::NetworkId,
+    manual_bootstrap: bool,
+    phase: burst_verification::bootstrap::BootstrapPhase,
+    local_authority: bool,
+    peers: usize,
+    weights: (u128, u128),
+) -> bool {
+    network == burst_types::NetworkId::Test
+        && manual_bootstrap
+        && phase == burst_verification::bootstrap::BootstrapPhase::Active
+        && local_authority
+        && peers == 0
+        && weights.0 > 0
+        && weights.0 == weights.1
+}
+
 pub async fn handle_params_hash(
     _params: serde_json::Value,
     state: &RpcState,
@@ -1113,14 +1131,48 @@ pub async fn handle_params_hash(
             .checkpoint_sync_status()
             .map_err(RpcError::Server)?
     };
-    let online_signing = online_signing_phase(state.network, epoch, &observed).to_string();
+    let mut online_signing = online_signing_phase(state.network, epoch, &observed).to_string();
+    if online_signing == "unknown"
+        && !matches!(
+            observed["phase"].as_str(),
+            Some("catching_up" | "peer_differs")
+        )
+        && state.block_processor.isolated_creator_bootstrap()
+    {
+        let phase = burst_verification::bootstrap::BootstrapPhase::decode(
+            state
+                .brn_store
+                .get_meta(burst_verification::bootstrap::BootstrapPhase::KEY)?
+                .as_deref(),
+        )
+        .map_err(|error| RpcError::Server(error.to_string()))?;
+        let creator = state
+            .block_processor
+            .bootstrap_creator()
+            .map_err(RpcError::Server)?;
+        let weights = {
+            let cache = state.rep_weight_cache.read().await;
+            (cache.weight(&creator), cache.total_weight())
+        };
+        let peers = state.peer_manager.read().await.connected_count();
+        if isolated_creator_signing_allowed(
+            state.network,
+            current.creator_handover_required == 1 && current.creator_bootstrap_enabled == 1,
+            phase,
+            true,
+            peers,
+            weights,
+        ) {
+            online_signing = "local".into();
+        }
+    }
     Ok(to_value(&ParamsHashResponse {
         online_signing,
         full_governance_content: state.block_processor.supports_full_governance_content(),
         delegation_key_journal: state.block_processor.supports_delegation_key_journal(),
         payment_epoch: epoch.to_string(),
         params_hash: current.params_hash().to_string(),
-        block_version: burst_ledger::CURRENT_BLOCK_VERSION,
+        block_version: burst_ledger::SUPPORTED_BLOCK_VERSION,
         min_work_difficulty: format!("{:016x}", current.min_work_difficulty),
     }))
 }
@@ -1128,6 +1180,34 @@ pub async fn handle_params_hash(
 #[cfg(test)]
 mod signing_readiness_tests {
     use super::*;
+
+    #[test]
+    fn isolated_creator_mode_requires_every_boundary_and_ends_at_handover() {
+        use burst_types::NetworkId::{Dev, Live, Test};
+        use burst_verification::bootstrap::BootstrapPhase::{Active, Complete};
+        assert!(isolated_creator_signing_allowed(
+            Test,
+            true,
+            Active,
+            true,
+            0,
+            (5, 5)
+        ));
+        for (network, manual, phase, authority, peers, weights) in [
+            (Live, true, Active, true, 0, (5, 5)),
+            (Dev, true, Active, true, 0, (5, 5)),
+            (Test, false, Active, true, 0, (5, 5)),
+            (Test, true, Complete, true, 0, (5, 5)),
+            (Test, true, Active, false, 0, (5, 5)),
+            (Test, true, Active, true, 1, (5, 5)),
+            (Test, true, Active, true, 0, (4, 5)),
+            (Test, true, Active, true, 0, (0, 0)),
+        ] {
+            assert!(!isolated_creator_signing_allowed(
+                network, manual, phase, authority, peers, weights
+            ));
+        }
+    }
 
     #[test]
     fn only_dev_can_use_local_mode_and_matching_observations_bind_to_epoch() {
@@ -1171,6 +1251,7 @@ pub async fn handle_protocol_params(
     Ok(serde_json::json!({
         "governable_parameters": burst_governance::params::view::snapshot(&p),
         "params_hash":p.params_hash().to_string(), "brn_rate":p.brn_rate.to_string(),
+        "initial_verified_brn":p.initial_verified_brn.to_string(),
         "trst_expiry_secs":p.trst_expiry_secs, "endorsement_threshold":p.endorsement_threshold,
         "verification_threshold":p.verification_threshold_bps as f64 / 10_000.0,
         "endorsement_burn_amount":p.endorsement_burn_amount.to_string(),
@@ -1747,7 +1828,7 @@ async fn genesis_endorse_locked(
     require_bootstrap_window(
         phase,
         verified_count,
-        state.current_params()?.bootstrap_exit_threshold,
+        state.current_params()?.effective_bootstrap_threshold(),
     )?;
 
     // Endorse encodes the target public key in link.
@@ -2671,7 +2752,7 @@ pub async fn handle_bootstrap_status(
     _params: serde_json::Value,
     state: &RpcState,
 ) -> Result<serde_json::Value, RpcError> {
-    use burst_verification::bootstrap::{BootstrapPhase, MAX_BOOTSTRAP_HUMANS};
+    use burst_verification::bootstrap::{BootstrapPhase, MANUAL_BOOTSTRAP};
     let creator = state
         .block_processor
         .bootstrap_creator()
@@ -2680,12 +2761,11 @@ pub async fn handle_bootstrap_status(
     let phase = BootstrapPhase::decode(bytes.as_deref())
         .map_err(|error| RpcError::Server(error.to_string()))?;
     let count = state.account_store.verified_account_count()?;
-    let threshold = state
-        .current_params()?
-        .bootstrap_exit_threshold
-        .min(MAX_BOOTSTRAP_HUMANS);
+    let threshold = state.current_params()?.effective_bootstrap_threshold();
     Ok(serde_json::json!({
-        "creator": creator.as_str(), "verified_count": count, "threshold": threshold,
+        "creator": creator.as_str(), "verified_count": count,
+        "threshold": if threshold == MANUAL_BOOTSTRAP { None } else { Some(threshold) },
+        "exit_policy": if state.current_params()?.creator_handover_required == 1 { "creator_signed" } else { "population" },
         "active": phase.permits_creator(count, threshold),
         "veto_available": phase.permits_creator(count, threshold)
             && burst_verification::checkpoint_selection_enabled(state.network),

@@ -68,6 +68,7 @@ fn restore(f: &mut Fixture, seed: u8, time: u64) {
         test_time(time),
         &mut f.brn,
         &mut f.trst,
+        0,
     )
     .unwrap();
     crate::ledger_updater::persist_economics(&mut batch, &f.brn, &f.trst).unwrap();

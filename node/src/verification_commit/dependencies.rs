@@ -22,7 +22,7 @@ fn transition_key(hash: BlockHash) -> String {
     format!("verification_transition_sources/v1/{hash}")
 }
 
-fn identity_key(wallet: &WalletAddress) -> String {
+pub(crate) fn identity_key(wallet: &WalletAddress) -> String {
     format!("verification_identity_source/v1/{wallet}")
 }
 
@@ -144,7 +144,7 @@ fn identity_sources(
         return Err(invalid("verification identity source mismatch"));
     }
     match source.block_type {
-        BlockType::Endorse => Ok(vec![hash]),
+        BlockType::Endorse | BlockType::CreatorUnverify => Ok(vec![hash]),
         BlockType::VerificationVote => {
             let bytes = batch
                 .get_meta(&outcome_key(hash))?

@@ -7,7 +7,7 @@ license.workspace = true
 description = "BURST full node — orchestrates all protocol engines"
 
 [features]
-experimental-testnet = ["burst-verification/experimental-testnet"]
+experimental-testnet = ["burst-verification/experimental-testnet", "burst-ledger/experimental-account-authority"]
 private-testnet = ["experimental-testnet"]
 
 [dependencies]

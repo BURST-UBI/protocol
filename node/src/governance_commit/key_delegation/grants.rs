@@ -35,7 +35,7 @@ impl std::ops::Deref for CutGrant {
 
 struct CachedGrant {
     grant: ScopedGrant,
-    recipient: OnceCell<WalletAddress>,
+    recipient: OnceCell<Result<WalletAddress, String>>,
     id: OnceCell<Result<BlockHash, String>>,
 }
 
@@ -78,11 +78,15 @@ impl<F: FnMut(&WalletAddress) -> Result<ScopedGrant, String>> CutGrants<F> {
         let Some(Some(grant)) = &entry.grant else {
             return Ok(None);
         };
-        let recipient = entry.recipient.get_or_init(|| {
-            #[cfg(test)]
-            let _span = super::tests::projection_span(2);
-            burst_crypto::derive_address(&grant.delegate)
-        });
+        let recipient = entry
+            .recipient
+            .get_or_init(|| {
+                #[cfg(test)]
+                let _span = super::tests::projection_span(2);
+                grant.recipient()
+            })
+            .as_ref()
+            .map_err(Clone::clone)?;
         if !eligible(recipient) {
             return Ok(None);
         }

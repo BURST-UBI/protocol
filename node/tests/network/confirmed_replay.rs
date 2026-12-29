@@ -566,8 +566,13 @@ async fn payment_replay_journey(certified_catchup: bool) {
         // authenticates and replays the record using their own confirmed blocks.
         for node in &nodes[1..] {
             loop {
-                if let Some(imported) =
-                    CertifiedCheckpoint::load(&node.store, NetworkId::Dev, &params).unwrap()
+                if let Some(imported) = CertifiedCheckpoint::load_selection_at(
+                    &node.store,
+                    NetworkId::Dev,
+                    &params,
+                    certificate.checkpoint.height,
+                )
+                .unwrap()
                 {
                     assert_eq!(imported.certificate(), &certificate);
                     assert_eq!(imported.replayed().request(), replay.request());
@@ -585,8 +590,13 @@ async fn payment_replay_journey(certified_catchup: bool) {
         eprintln!("fresh checkpoint observer launched");
         loop {
             let node = nodes.last().unwrap();
-            if let Some(imported) =
-                CertifiedCheckpoint::load(&node.store, NetworkId::Dev, &params).unwrap()
+            if let Some(imported) = CertifiedCheckpoint::load_selection_at(
+                &node.store,
+                NetworkId::Dev,
+                &params,
+                certificate.checkpoint.height,
+            )
+            .unwrap()
             {
                 assert_eq!(imported.certificate(), &certificate);
                 assert_eq!(imported.replayed().request(), replay.request());

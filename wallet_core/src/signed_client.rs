@@ -20,8 +20,11 @@ pub struct PreparedWork {
 
 impl PreparedWork {
     pub(crate) fn apply_to(&self, block: &mut StateBlock, threshold: u64) -> bool {
-        if block.version != burst_ledger::CURRENT_BLOCK_VERSION
-            || self.root != block.work_root()
+        if !matches!(
+            block.version,
+            burst_ledger::CURRENT_BLOCK_VERSION
+                | burst_ledger::account_authority::AUTHORITY_BLOCK_VERSION
+        ) || self.root != block.work_root()
             || !burst_work::validate_work(&self.root, self.nonce, threshold)
         {
             return false;
@@ -48,7 +51,7 @@ fn signing_work_threshold(params: &Value) -> Result<u64, WalletError> {
             "node did not provide supported signing readiness; update the node and wallet together".into(),
         )),
     }
-    if params["block_version"].as_u64() != Some(burst_ledger::CURRENT_BLOCK_VERSION as u64) {
+    if params["block_version"].as_u64() != Some(burst_ledger::SUPPORTED_BLOCK_VERSION as u64) {
         return Err(WalletError::Node(
             "node uses incompatible block rules; update the node and wallet together".into(),
         ));
@@ -426,6 +429,11 @@ impl NodeClient {
         }
         let ancestry = self.recovery_ancestry(account, state.head).await?;
         Ok(crate::offline::OfflinePaymentContext {
+            authority: self
+                .account_authority
+                .as_ref()
+                .filter(|(selected, _)| selected == account)
+                .map(|(_, authority)| authority.clone()),
             ancestry,
             account: account.clone(),
             state,
@@ -673,7 +681,7 @@ impl NodeClient {
                 scope,
                 generation,
                 genesis,
-                ..
+                delegate,
             } => {
                 if capabilities["delegation_key_journal"] != true {
                     return Err(WalletError::Node(
@@ -694,7 +702,14 @@ impl NodeClient {
                         "delegation network changed; review again".into(),
                     ));
                 }
-                serde_json::to_value(page).map_err(|error| WalletError::Other(error.to_string()))?
+                let mut review = serde_json::to_value(page)
+                    .map_err(|error| WalletError::Other(error.to_string()))?;
+                if let Some(delegate) = delegate {
+                    let authority = self.confirmed_account_authority(delegate).await?;
+                    review["recipient_public_key"] = serde_json::to_value(authority.public_key)
+                        .map_err(|error| WalletError::Other(error.to_string()))?;
+                }
+                review
             }
             OfflineAction::DelegatedVote {
                 entry, proposal, ..
@@ -741,7 +756,20 @@ impl NodeClient {
                 info
             }
         };
-        let signing = self.prepare_offline_payment(account).await?;
+        let mut signing = self.prepare_offline_payment(account).await?;
+        if let OfflineAction::Delegation {
+            delegate: Some(delegate),
+            ..
+        } = &action
+        {
+            if let Some(key) = review.get("recipient_public_key") {
+                let key: burst_types::PublicKey = serde_json::from_value(key.clone())
+                    .map_err(|e| WalletError::Node(e.to_string()))?;
+                if signing.authority.is_none() && burst_crypto::derive_address(&key) != *delegate {
+                    signing.authority = Some(self.confirmed_account_authority(account).await?);
+                }
+            }
+        }
         require_payment_epoch(&capabilities, signing.state.payment_epoch)?;
         if capabilities["params_hash"].as_str() != Some(signing.params_hash.to_string().as_str()) {
             return Err(WalletError::TransactionBuild(
@@ -866,7 +894,7 @@ impl NodeClient {
         burn: u128,
         expected_params: Option<&str>,
     ) -> Result<ProcessResponse, WalletError> {
-        let address = burst_crypto::derive_address(&keys.public);
+        let address = self.signing_account(keys)?;
         let timestamp = Timestamp::now();
         let state = self
             .acknowledge_release_batches(keys, timestamp)
@@ -889,6 +917,19 @@ impl NodeClient {
                 "network rules changed; review this action again".into(),
             ));
         }
+        let target_head = if kind == BlockType::CreatorUnverify {
+            let target = burst_crypto::derive_address(&burst_types::PublicKey(*link.as_bytes()));
+            let info = self
+                .rpc_call("account_info", json!({"account":target.as_str()}))
+                .await?;
+            parse_hash(
+                info["head"]
+                    .as_str()
+                    .ok_or_else(|| WalletError::Node("missing target head".into()))?,
+            )?
+        } else {
+            BlockHash::ZERO
+        };
         let mut identifier = b"BURST/account-operation/v1\0".to_vec();
         require_payment_epoch(&params, state.payment_epoch)?;
         identifier.extend_from_slice(state.head.as_bytes());
@@ -913,7 +954,7 @@ impl NodeClient {
             transaction: burst_crypto::hash_transaction(&identifier),
             timestamp,
             params_hash,
-            target_head: burst_types::BlockHash::ZERO,
+            target_head,
             merge_sources: vec![],
             release_sources: state.release_sources,
             work: 0,
@@ -921,8 +962,31 @@ impl NodeClient {
             hash: BlockHash::ZERO,
         };
         block.hash = block.compute_hash();
-        self.submit_with_work(sign_state_block(block, &keys.private))
+        self.submit_with_work(self.sign_account_block(block, keys)?)
             .await
+    }
+
+    /// Permanently retire creator bootstrap authority on a manual-handover network.
+    /// The node authenticates the creator and finalizes the certified activation.
+    pub async fn complete_bootstrap_signed(
+        &self,
+        keys: &KeyPair,
+    ) -> Result<ProcessResponse, WalletError> {
+        let status = self.rpc_call("bootstrap_status", json!({})).await?;
+        if status["active"] != true
+            || status["exit_policy"] != "creator_signed"
+            || status["creator"].as_str() != Some(self.signing_account(keys)?.as_str())
+        {
+            return Err(WalletError::Signing(
+                "active creator on a manual-handover network required".into(),
+            ));
+        }
+        self.propose_parameter_signed(
+            keys,
+            burst_governance::GovernableParam::CreatorBootstrapEnabled,
+            0,
+        )
+        .await
     }
 
     pub async fn propose_parameter_signed(
@@ -1033,6 +1097,8 @@ impl NodeClient {
             params_hash,
             now,
         )?;
+        block.account = self.signing_account(keys)?;
+        block = self.sign_account_block(block, keys)?;
         let work = self.work_generate(&block.work_root().to_string()).await?;
         block.work = u64::from_str_radix(work.work.trim_start_matches("0x"), 16)
             .map_err(|_| WalletError::Node("invalid proposal work nonce".into()))?;
@@ -1066,8 +1132,18 @@ impl NodeClient {
                 .as_str()
                 .ok_or_else(|| WalletError::Node("missing params_hash".into()))?,
         )?;
-        let mut block =
-            crate::delegation::build_key_operation(&state, keys, operation, params_hash, now)?;
+        let owner = self.signing_account(keys)?;
+        let mut block = crate::delegation::build_key_operation_for_account(
+            &state,
+            keys,
+            &owner,
+            self.account_authority.as_ref().map(|(_, a)| a),
+            operation,
+            params_hash,
+            now,
+        )?;
+        block.account = self.signing_account(keys)?;
+        block = self.sign_account_block(block, keys)?;
         let work = self.work_generate(&block.work_root().to_string()).await?;
         block.work = u64::from_str_radix(work.work.trim_start_matches("0x"), 16)
             .map_err(|_| WalletError::Node("invalid delegation work nonce".into()))?;
@@ -1110,12 +1186,25 @@ impl NodeClient {
         )
     }
 
+    /// Withdraw verification directly while creator bootstrap authority is active.
+    /// Balances remain; accrual pauses until ordinary or creator reverification.
+    pub async fn unverify_signed(
+        &self,
+        keys: &KeyPair,
+        target: &WalletAddress,
+    ) -> Result<ProcessResponse, WalletError> {
+        let public = burst_crypto::decode_address(target.as_str())
+            .ok_or_else(|| WalletError::TransactionBuild("invalid target address".into()))?;
+        self.account_operation_signed(keys, BlockType::CreatorUnverify, BlockHash::new(public), 0)
+            .await
+    }
+
     pub async fn veto_proposal_signed(
         &self,
         keys: &KeyPair,
         proposal: TxHash,
     ) -> Result<ProcessResponse, WalletError> {
-        self.review_governance_veto(&burst_crypto::derive_address(&keys.public), proposal)
+        self.review_governance_veto(&self.signing_account(keys)?, proposal)
             .await?;
         self.account_operation_signed(
             keys,
@@ -1203,7 +1292,7 @@ impl NodeClient {
         reviewed_params: BlockHash,
         nonce: BlockHash,
     ) -> Result<ProcessResponse, WalletError> {
-        let account = burst_crypto::derive_address(&keys.public);
+        let account = self.signing_account(keys)?;
         let mut state = self.inspect_signing_state(&account).await?;
         if state.head != reviewed_head || state.signing_grant != reviewed_grant {
             return Err(WalletError::Signing(
@@ -1244,7 +1333,7 @@ impl NodeClient {
             reviewed_params,
             Timestamp::now(),
         )?;
-        self.submit_with_work(sign_state_block(block, &keys.private))
+        self.submit_with_work(self.sign_account_block(block, keys)?)
             .await
     }
 
@@ -1345,7 +1434,7 @@ impl NodeClient {
         keys: &KeyPair,
         at: Timestamp,
     ) -> Result<AccountState, WalletError> {
-        let account = burst_crypto::derive_address(&keys.public);
+        let account = self.signing_account(keys)?;
         let mut previous_count = None;
         loop {
             let (state, has_more_releases) = self.signing_state_with_releases(&account).await?;
@@ -1378,7 +1467,7 @@ impl NodeClient {
             )?);
             require_payment_epoch(&params, state.payment_epoch)?;
             let block = build_state_block(&state, &tx, TxHash::ZERO, params_hash)?;
-            self.submit_with_work(sign_state_block(block, &keys.private))
+            self.submit_with_work(self.sign_account_block(block, keys)?)
                 .await?;
             previous_count = Some(state.block_count);
         }
@@ -1424,7 +1513,7 @@ impl NodeClient {
         origin: TxHash,
         prepared: Option<&PreparedWork>,
     ) -> Result<ProcessResponse, WalletError> {
-        let address = burst_crypto::derive_address(&keys.public);
+        let address = self.signing_account(keys)?;
         if transaction.sender() != &address {
             return Err(WalletError::Signing(
                 "transaction account differs from signing key".into(),
@@ -1451,7 +1540,7 @@ impl NodeClient {
             block.block_type = BlockType::Open;
             block.hash = block.compute_hash();
         }
-        block = sign_state_block(block, &keys.private);
+        block = self.sign_account_block(block, keys)?;
         if let Some(work) = prepared {
             if work.apply_to(&mut block, threshold) {
                 return self.submit_ready_block(block).await;
@@ -1572,7 +1661,7 @@ impl NodeClient {
                 "amount must be positive".into(),
             ));
         }
-        let sender = burst_crypto::derive_address(&keys.public);
+        let sender = self.signing_account(keys)?;
         let tx = build_burn_tx(&sender, provider, amount, Timestamp::now())?;
         self.submit_signed(keys, &Transaction::Burn(tx), TxHash::ZERO)
             .await
@@ -1583,7 +1672,7 @@ impl NodeClient {
         keys: &KeyPair,
         hash: &str,
     ) -> Result<ProcessResponse, WalletError> {
-        let address = burst_crypto::derive_address(&keys.public);
+        let address = self.signing_account(keys)?;
         let (receipt, _) = self.pending_receipt(&address, hash).await?;
         self.submit_signed(
             keys,
@@ -1638,7 +1727,7 @@ impl NodeClient {
         hash: &str,
     ) -> Result<ProcessResponse, WalletError> {
         let source = parse_hash(hash)?;
-        let address = burst_crypto::derive_address(&keys.public);
+        let address = self.signing_account(keys)?;
         let entry = self
             .account_pending_source(address.as_str(), &source.to_string())
             .await?
@@ -1661,7 +1750,7 @@ impl NodeClient {
     }
 
     async fn open_empty_account(&self, keys: &KeyPair) -> Result<(), WalletError> {
-        let account = burst_crypto::derive_address(&keys.public);
+        let account = self.signing_account(keys)?;
         let state = self.signing_state(&account).await?;
         if !state.head.is_zero() {
             return Ok(());
@@ -1707,7 +1796,7 @@ impl NodeClient {
         };
         require_payment_epoch(&params, state.payment_epoch)?;
         block.hash = block.compute_hash();
-        self.submit_with_work(sign_state_block(block, &keys.private))
+        self.submit_with_work(self.sign_account_block(block, keys)?)
             .await?;
         Ok(())
     }
@@ -1724,7 +1813,7 @@ impl NodeClient {
                 "amount must be positive".into(),
             ));
         }
-        let sender = burst_crypto::derive_address(&keys.public);
+        let sender = self.signing_account(keys)?;
         let state = self.signing_state(&sender).await?;
         let tx = build_send_tx(
             &sender,
@@ -1974,7 +2063,7 @@ mod submission_tests {
         let account = burst_crypto::derive_address(&keys.public);
         let head = BlockHash::new([1; 32]);
         let epoch = BlockHash::new([2; 32]);
-        let params = json!({"online_signing":"peer_matches","block_version":burst_ledger::CURRENT_BLOCK_VERSION,
+        let params = json!({"online_signing":"peer_matches","block_version":burst_ledger::SUPPORTED_BLOCK_VERSION,
             "payment_epoch":epoch.to_string(),"params_hash":BlockHash::new([3;32]).to_string(),"min_work_difficulty":"0"});
         let proposal = TxHash::new([4; 32]);
         let panel = BlockHash::new([5; 32]);
@@ -2118,7 +2207,7 @@ mod submission_tests {
             "release_sources":[], "has_more_releases":false});
         let predecessor =
             json!({"active_signing_grant":BlockHash::ZERO.to_string(), "brn_balance":"11"});
-        let params = json!({"online_signing":"peer_matches", "block_version":burst_ledger::CURRENT_BLOCK_VERSION,
+        let params = json!({"online_signing":"peer_matches", "block_version":burst_ledger::SUPPORTED_BLOCK_VERSION,
             "payment_epoch":state.payment_epoch.to_string(), "params_hash":params_hash.to_string(),
             "min_work_difficulty":"0"});
         for (block, content) in actions {
@@ -2290,7 +2379,7 @@ mod submission_tests {
         let info = json!({"head":tip.hash.to_string(),"payment_epoch":epoch.to_string(),
             "block_count":3,"representative":account.as_str(),"trst_balance":"0",
             "release_sources":[],"has_more_releases":false});
-        let params = json!({"online_signing":"peer_matches", "block_version":burst_ledger::CURRENT_BLOCK_VERSION,
+        let params = json!({"online_signing":"peer_matches", "block_version":burst_ledger::SUPPORTED_BLOCK_VERSION,
             "payment_epoch":epoch.to_string(),"params_hash":params_hash.to_string(),"min_work_difficulty":"0"});
         let (client, server) = offline_rpc_script(vec![
             ("account_info", info),
@@ -2517,6 +2606,7 @@ mod submission_tests {
         let account = burst_crypto::derive_address(&keys.public);
         let epoch = BlockHash::new([8; 32]);
         let context = crate::offline::OfflinePaymentContext {
+            authority: None,
             ancestry: Vec::new(),
             account: account.clone(),
             state: AccountState {
@@ -2798,7 +2888,7 @@ mod submission_tests {
         let info = json!({"head":head.to_string(),"payment_epoch":epoch.to_string(),
             "block_count":1,"representative":account.as_str(),"trst_balance":"20",
             "release_sources":[],"has_more_releases":false});
-        let params = json!({"online_signing":"peer_matches", "block_version":burst_ledger::CURRENT_BLOCK_VERSION,
+        let params = json!({"online_signing":"peer_matches", "block_version":burst_ledger::SUPPORTED_BLOCK_VERSION,
             "payment_epoch":epoch.to_string(),"params_hash":BlockHash::new([9;32]).to_string(),
             "min_work_difficulty":"0"});
         let (online, prepare_server) = offline_rpc_script(vec![
@@ -3052,7 +3142,7 @@ mod submission_tests {
                         json!({"active_signing_grant":BlockHash::ZERO.to_string(), "brn_balance":blocks.last().map_or(0, |block| block.brn_spent).to_string(), "confirmed":true})
                     }
                     "params_hash" => {
-                        json!({"online_signing":"peer_matches", "payment_epoch":BlockHash::new([1;32]).to_string(), "block_version":burst_ledger::CURRENT_BLOCK_VERSION,
+                        json!({"online_signing":"peer_matches", "payment_epoch":BlockHash::new([1;32]).to_string(), "block_version":burst_ledger::SUPPORTED_BLOCK_VERSION,
                         "params_hash":BlockHash::ZERO.to_string(), "min_work_difficulty":"0"})
                     }
                     "work_generate" => json!({"work":"0"}),
@@ -3230,7 +3320,7 @@ mod submission_tests {
                         json!({"account":account.as_str(), "active_signing_grant":blocks.last().map_or(BlockHash::ZERO, StateBlock::active_signing_grant).to_string(), "confirmed":true,"brn_balance":"0"})
                     }
                     "params_hash" => {
-                        json!({"online_signing":"peer_matches", "payment_epoch":BlockHash::new([1;32]).to_string(), "block_version":burst_ledger::CURRENT_BLOCK_VERSION,
+                        json!({"online_signing":"peer_matches", "payment_epoch":BlockHash::new([1;32]).to_string(), "block_version":burst_ledger::SUPPORTED_BLOCK_VERSION,
                         "params_hash":BlockHash::new([99;32]).to_string(),"min_work_difficulty":"0"})
                     }
                     "work_generate" => json!({"work":"0"}),
@@ -3399,7 +3489,7 @@ mod submission_tests {
             &json!({"online_signing":"peer_matches", "block_version":1,"min_work_difficulty":"0"})
         )
         .is_err());
-        assert_eq!(signing_work_threshold(&json!({"online_signing":"peer_matches", "payment_epoch":BlockHash::new([1;32]).to_string(), "block_version":burst_ledger::CURRENT_BLOCK_VERSION,"min_work_difficulty":"ff"})).unwrap(), 255);
+        assert_eq!(signing_work_threshold(&json!({"online_signing":"peer_matches", "payment_epoch":BlockHash::new([1;32]).to_string(), "block_version":burst_ledger::SUPPORTED_BLOCK_VERSION,"min_work_difficulty":"ff"})).unwrap(), 255);
     }
 
     #[tokio::test]
@@ -3461,7 +3551,7 @@ mod submission_tests {
                 (
                     "params_hash",
                     json!({"payment_epoch":epoch,
-                    "online_signing":readiness, "block_version":burst_ledger::CURRENT_BLOCK_VERSION,
+                    "online_signing":readiness, "block_version":burst_ledger::SUPPORTED_BLOCK_VERSION,
                     "params_hash":BlockHash::new([9; 32]).to_string(), "min_work_difficulty":"0"}),
                 ),
             ];

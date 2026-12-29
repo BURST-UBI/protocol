@@ -571,12 +571,9 @@ impl ConfirmedReplay {
                     .map_err(|error| invalid(error.to_string()))?;
                 if block.block_type != BlockType::Endorse
                     || block.account != genesis
-                    || verified
-                        >= u64::from(
-                            params
-                                .bootstrap_exit_threshold
-                                .min(burst_verification::bootstrap::MAX_BOOTSTRAP_HUMANS),
-                        )
+                    || (params.effective_bootstrap_threshold()
+                        != burst_verification::bootstrap::MANUAL_BOOTSTRAP
+                        && verified >= u64::from(params.effective_bootstrap_threshold()))
                 {
                     continue;
                 }
@@ -653,6 +650,7 @@ impl ConfirmedReplay {
                         | BlockType::VerifierOptOut
                         | BlockType::VerificationVote
                         | BlockType::Challenge
+                        | BlockType::CreatorUnverify
                 ))
             {
                 return Err(ReplayError::UnsupportedBlock {
@@ -686,9 +684,12 @@ impl ConfirmedReplay {
             if needs_verified_history(&block.block_type) {
                 dependencies.extend(bootstrap.get(&block.account).copied());
             }
-            if block.block_type == BlockType::Challenge {
+            if matches!(
+                block.block_type,
+                BlockType::Challenge | BlockType::CreatorUnverify
+            ) {
                 let target = crate::block_economics::wallet_from_link(&block.link)
-                    .ok_or_else(|| invalid("invalid challenge target"))?;
+                    .ok_or_else(|| invalid("invalid identity target"))?;
                 dependencies.extend(bootstrap.get(&target).copied());
             }
             budget = budget

@@ -7,7 +7,10 @@ use burst_verification::VerificationOrchestrator;
 pub(crate) fn supports(kind: &BlockType) -> bool {
     matches!(
         kind,
-        BlockType::Endorse | BlockType::Challenge | BlockType::VerificationVote
+        BlockType::Endorse
+            | BlockType::Challenge
+            | BlockType::VerificationVote
+            | BlockType::CreatorUnverify
     )
 }
 
@@ -23,6 +26,20 @@ pub(crate) fn apply_staged(
     engines: &mut impl crate::economic_candidate::Engines,
 ) -> Result<(), String> {
     match block.block_type {
+        BlockType::CreatorUnverify => {
+            let phase = crate::bootstrap_phase::observe(batch, params)?;
+            let count = batch.verified_account_count().map_err(|e| e.to_string())?;
+            crate::creator_unverify::apply(
+                batch,
+                block,
+                params,
+                network,
+                phase,
+                count,
+                verification,
+                engines.brn_mut(),
+            )
+        }
         BlockType::Endorse => {
             let crate::block_economics::EconomicResult::Endorse { burn_amount, .. } = effect else {
                 return Err("endorsement economic result missing".into());

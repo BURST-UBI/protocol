@@ -40,7 +40,8 @@ fn read_query_inputs(source: &std::path::Path) -> Result<SnapshotInputs, String>
         params.bootstrap_exit_threshold,
     );
     let electorate = crate::verification_test_support::electorate_params(direct.clone());
-    let supported = (params == direct && population <= u64::from(params.bootstrap_exit_threshold))
+    let supported = (params == direct
+        && population <= u64::from(params.effective_bootstrap_threshold()))
         || params == electorate;
     if !(3..=100_000).contains(&population) || !supported {
         return Err("saved governance population or parameters are incompatible".into());
@@ -283,7 +284,7 @@ fn retained_query_metadata_preserves_parameters_and_rejects_clock_rollback() {
     let directory = tempfile::tempdir().unwrap();
     let params = crate::verification_test_support::governance_fixture_params(100_000);
     let mut value = json!({"params_bincode_hex":hex::encode(bincode::serialize(&params).unwrap()),
-        "human_count":8195,"base":850,"epoch":BlockHash::new([7;32]).to_string()});
+        "human_count":49,"base":850,"epoch":BlockHash::new([7;32]).to_string()});
     let write = |value: &serde_json::Value| {
         std::fs::write(
             directory.path().join("governance-query-inputs.json"),
@@ -294,7 +295,7 @@ fn retained_query_metadata_preserves_parameters_and_rejects_clock_rollback() {
     write(&value);
     let saved = read_query_inputs(directory.path()).unwrap();
     assert_eq!(saved.params, params);
-    assert_eq!((saved.population, saved.base, saved.now), (8195, 850, 870));
+    assert_eq!((saved.population, saved.base, saved.now), (49, 850, 870));
     for phase in ["preparing", "prepared"] {
         value["phase"] = json!(phase);
         value["now"] = json!(870);
@@ -315,12 +316,21 @@ fn retained_query_metadata_preserves_parameters_and_rejects_clock_rollback() {
         .unwrap()
         .contains("rollback"));
     value["now"] = json!(870);
-    value["human_count"] = json!(100001);
+    for population in [51, 100001] {
+        value["human_count"] = json!(population);
+        write(&value);
+        assert!(read_query_inputs(directory.path())
+            .err()
+            .unwrap()
+            .contains("population"));
+    }
+    let electorate = crate::verification_test_support::electorate_params(params);
+    value["params_bincode_hex"] = json!(hex::encode(bincode::serialize(&electorate).unwrap()));
+    value["human_count"] = json!(8195);
     write(&value);
-    assert!(read_query_inputs(directory.path())
-        .err()
-        .unwrap()
-        .contains("population"));
+    let saved = read_query_inputs(directory.path()).unwrap();
+    assert_eq!(saved.params, electorate);
+    assert_eq!(saved.population, 8195);
 }
 
 #[test]

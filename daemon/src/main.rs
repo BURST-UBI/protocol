@@ -213,6 +213,9 @@ fn resolve_config(cli: Cli) -> anyhow::Result<(NodeConfig, Command)> {
         NetworkId::Dev => config.params = burst_types::ProtocolParams::devnet_defaults(),
         NetworkId::Live => {}
     }
+    if config.creator_handover_required {
+        config.params.creator_handover_required = 1;
+    }
     if config.network == NetworkId::Live && config.enable_faucet {
         tracing::warn!("faucet requested on the live network — refusing (faucet is testnet-only)");
         config.enable_faucet = false;
@@ -497,6 +500,30 @@ mod tests {
             let file = configured(&format!("network = '{:?}'", node.network), &[]).unwrap();
             assert_eq!(file.params.params_hash(), expected.params_hash());
         }
+    }
+
+    #[test]
+    fn manual_handover_configuration_binds_genesis_parameters() {
+        let manual = configured("network = 'Dev'\ncreator_handover_required = true", &[]).unwrap();
+        let ordinary = configured("network = 'Dev'", &[]).unwrap();
+        assert_eq!(manual.params.creator_handover_required, 1);
+        assert_eq!(manual.params.effective_bootstrap_threshold(), u32::MAX);
+        assert_ne!(manual.params.params_hash(), ordinary.params.params_hash());
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("manual.toml");
+        std::fs::write(&path, "network = 'Dev'\ncreator_handover_required = true").unwrap();
+        let snapshot = Cli::try_parse_from([
+            "burst-daemon",
+            "--config",
+            path.to_str().unwrap(),
+            "snapshot",
+            "verify",
+            "--input",
+            "unused.snapshot",
+        ])
+        .unwrap();
+        let snapshot = resolve_config(snapshot).unwrap().0;
+        assert_eq!(snapshot.params.params_hash(), manual.params.params_hash());
     }
 
     #[test]

@@ -178,12 +178,10 @@ impl ConfirmedReplay {
             }
             if block.block_type == BlockType::Endorse {
                 if block.account == genesis.account
-                    && verified_count
-                        < u64::from(
-                            initial_params
-                                .bootstrap_exit_threshold
-                                .min(burst_verification::bootstrap::MAX_BOOTSTRAP_HUMANS),
-                        )
+                    && (initial_params.effective_bootstrap_threshold()
+                        == burst_verification::bootstrap::MANUAL_BOOTSTRAP
+                        || verified_count
+                            < u64::from(initial_params.effective_bootstrap_threshold()))
                 {
                     let target = crate::block_economics::wallet_from_link(&block.link)
                         .ok_or_else(|| invalid("endorsement target is invalid"))?;
@@ -203,6 +201,7 @@ impl ConfirmedReplay {
                         | BlockType::VerifierOptOut
                         | BlockType::VerificationVote
                         | BlockType::Challenge
+                        | BlockType::CreatorUnverify
                 ))
             {
                 return Err(ReplayError::UnsupportedBlock {
@@ -256,9 +255,12 @@ impl ConfirmedReplay {
             if needs_verified_history(&block.block_type) {
                 dependencies.extend(bootstrap_endorsements.get(&block.account).copied());
             }
-            if block.block_type == BlockType::Challenge {
+            if matches!(
+                block.block_type,
+                BlockType::Challenge | BlockType::CreatorUnverify
+            ) {
                 let target = crate::block_economics::wallet_from_link(&block.link)
-                    .ok_or_else(|| invalid("challenge target is invalid"))?;
+                    .ok_or_else(|| invalid("identity target is invalid"))?;
                 dependencies.extend(bootstrap_endorsements.get(&target).copied());
             }
             dependency_budget = dependency_budget
@@ -284,7 +286,7 @@ impl ConfirmedReplay {
             payment_epoch: history.genesis(),
             verification: VerificationOrchestrator::new(),
             bootstrap_phase: burst_verification::bootstrap::BootstrapPhase::at_genesis(
-                initial_params.bootstrap_exit_threshold,
+                initial_params.effective_bootstrap_threshold(),
             ),
             lifecycle_metadata: HashMap::new(),
             params: initial_params.clone(),
@@ -316,7 +318,10 @@ impl ConfirmedReplay {
         };
         state.brn.track_wallet(
             genesis.account.clone(),
-            BrnWalletState::new(Timestamp::EPOCH),
+            BrnWalletState::with_initial_grant(
+                Timestamp::EPOCH,
+                initial_params.initial_verified_brn,
+            ),
         );
         let mut applied = HashMap::from([(genesis.hash, &genesis)]);
         state.verification.apply_governed_rules(initial_params);
@@ -359,6 +364,13 @@ impl ConfirmedReplay {
             impl selections::source::SelectionSource + ?Sized,
         >,
     ) -> Result<(), ReplayError> {
+        if block.version == burst_ledger::account_authority::AUTHORITY_BLOCK_VERSION
+            && !crate::release_policy::account_authority(self.network)
+        {
+            return Err(invalid(
+                "account key rotation is not enabled on this network",
+            ));
+        }
         let authenticated = if block.block_type == BlockType::Epoch {
             if self.bootstrap_complete() {
                 return Err(invalid("creator epoch authority has ended"));
@@ -395,6 +407,7 @@ impl ConfirmedReplay {
             block.block_type,
             BlockType::VerificationVote
                 | BlockType::Challenge
+                | BlockType::CreatorUnverify
                 | BlockType::GovernanceEndorse
                 | BlockType::GovernanceWithdraw
                 | BlockType::GovernanceVeto
@@ -502,6 +515,21 @@ impl ConfirmedReplay {
             crate::endorsement_commit::validate_target_head(block, &target, &dependency)
                 .map_err(invalid)?;
         }
+        crate::creator_unverify::require_settled_withdrawal(
+            &crate::verification_commit::ledger::ReplayedLedger {
+                bootstrap: &mut self.bootstrap_phase,
+                bootstrap_threshold: params.effective_bootstrap_threshold(),
+                mutations: self.mutations.as_mut(),
+                accounts: &mut self.accounts,
+                pending: &mut self.pending,
+                metadata: &mut self.lifecycle_metadata,
+                applied,
+                current: block,
+            },
+            block,
+            &target,
+        )
+        .map_err(invalid)?;
         use burst_verification::bootstrap::BootstrapPhase;
         let count = if *genesis == block.account && self.bootstrap_phase == BootstrapPhase::Active {
             self.accounts
@@ -512,7 +540,7 @@ impl ConfirmedReplay {
             0
         };
         self.bootstrap_phase
-            .observe(count, params.bootstrap_exit_threshold);
+            .observe(count, params.effective_bootstrap_threshold());
         if self
             .accounts
             .get(&target)
@@ -556,7 +584,7 @@ impl ConfirmedReplay {
                 &target,
                 genesis,
                 count,
-                params.bootstrap_exit_threshold as u64,
+                params.effective_bootstrap_threshold() as u64,
                 block.timestamp,
             )
             .map_err(|error| invalid(error.to_string()))?;
@@ -570,7 +598,7 @@ impl ConfirmedReplay {
         }
         let mut ledger = crate::verification_commit::ledger::ReplayedLedger {
             bootstrap: &mut self.bootstrap_phase,
-            bootstrap_threshold: self.params.bootstrap_exit_threshold,
+            bootstrap_threshold: self.params.effective_bootstrap_threshold(),
             mutations: self.mutations.as_mut(),
             accounts: &mut self.accounts,
             pending: &mut self.pending,
@@ -584,12 +612,13 @@ impl ConfirmedReplay {
             block.timestamp,
             &mut self.brn,
             &mut self.trst,
+            params.initial_verified_brn,
         )
         .map_err(invalid)?;
         crate::verification_commit::dependencies::record_identity(&mut ledger, &target, block.hash)
             .map_err(invalid)?;
         self.bootstrap_phase
-            .observe(count + 1, params.bootstrap_exit_threshold);
+            .observe(count + 1, params.effective_bootstrap_threshold());
         Ok(())
     }
 
@@ -679,7 +708,7 @@ impl ConfirmedReplay {
         use crate::verification_commit::ledger::Ledger;
         let mut ledger = crate::verification_commit::ledger::ReplayedLedger {
             bootstrap: &mut self.bootstrap_phase,
-            bootstrap_threshold: self.params.bootstrap_exit_threshold,
+            bootstrap_threshold: self.params.effective_bootstrap_threshold(),
             mutations: self.mutations.as_mut(),
             accounts: &mut self.accounts,
             pending: &mut self.pending,
@@ -714,6 +743,34 @@ impl ConfirmedReplay {
                 )
                 .map_err(invalid)?;
         }
+        if block.block_type == BlockType::CreatorUnverify {
+            let phase = self.bootstrap_phase;
+            let count = self
+                .accounts
+                .values()
+                .filter(|account| account.state.is_verified())
+                .count() as u64;
+            crate::creator_unverify::apply(
+                &mut crate::verification_commit::ledger::ReplayedLedger {
+                    bootstrap: &mut self.bootstrap_phase,
+                    bootstrap_threshold: params.effective_bootstrap_threshold(),
+                    mutations: self.mutations.as_mut(),
+                    accounts: &mut self.accounts,
+                    pending: &mut self.pending,
+                    metadata: &mut self.lifecycle_metadata,
+                    applied,
+                    current: block,
+                },
+                block,
+                params,
+                self.network,
+                phase,
+                count,
+                &mut self.verification,
+                &mut self.brn,
+            )
+            .map_err(invalid)?;
+        }
         if matches!(
             block.block_type,
             BlockType::VerificationVote | BlockType::Challenge
@@ -721,7 +778,7 @@ impl ConfirmedReplay {
             crate::verification_commit::collect(
                 &mut crate::verification_commit::ledger::ReplayedLedger {
                     bootstrap: &mut self.bootstrap_phase,
-                    bootstrap_threshold: self.params.bootstrap_exit_threshold,
+                    bootstrap_threshold: self.params.effective_bootstrap_threshold(),
                     mutations: self.mutations.as_mut(),
                     accounts: &mut self.accounts,
                     pending: &mut self.pending,
@@ -740,7 +797,7 @@ impl ConfirmedReplay {
         }
         let mut ledger = crate::verification_commit::ledger::ReplayedLedger {
             bootstrap: &mut self.bootstrap_phase,
-            bootstrap_threshold: self.params.bootstrap_exit_threshold,
+            bootstrap_threshold: self.params.effective_bootstrap_threshold(),
             mutations: self.mutations.as_mut(),
             accounts: &mut self.accounts,
             pending: &mut self.pending,
@@ -1101,6 +1158,7 @@ mod tests {
         fn new() -> Self {
             let params = ProtocolParams {
                 brn_rate: 1,
+                initial_verified_brn: 0,
                 endorsement_burn_amount: 1,
                 min_work_difficulty: 0,
                 trst_expiry_secs: 1000,

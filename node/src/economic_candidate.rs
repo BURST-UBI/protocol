@@ -40,7 +40,7 @@ pub(crate) fn stage(
         let count = batch
             .verified_account_count()
             .map_err(|error| error.to_string())?;
-        if !phase.permits_creator(count, params.bootstrap_exit_threshold) {
+        if !phase.permits_creator(count, params.effective_bootstrap_threshold()) {
             return Err("creator epoch authority has ended".into());
         }
     }

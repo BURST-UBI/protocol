@@ -1182,3 +1182,77 @@ fn governance_dependency_scan_matches_both_input_orders() {
         }
     }
 }
+
+#[test]
+fn creator_handover_bootstrap_exit_replays_signed_history_and_persists() {
+    let mut fixture = Fixture::new();
+    fixture.params.creator_handover_required = 1;
+    fixture.params.governance_propagation_buffer_secs = 5;
+    fixture.blocks[0] = crate::genesis_state::block(NetworkId::Dev, &fixture.params);
+    let id = fixture
+        .push(0, BlockType::GovernanceProposal, 100, |block| {
+            block.link = BlockHash::new(
+                ProposalContent::ParameterChange {
+                    param: GovernableParam::CreatorBootstrapEnabled,
+                    new_value: 0,
+                }
+                .encode_compact()
+                .unwrap(),
+            );
+        })
+        .into_tx_hash();
+    assert!(prepare(&fixture, 104).is_err());
+    let prepared = prepare(&fixture, 105).unwrap();
+    let (dir, store, _) = fixture.store();
+    chain::accept_manifest(
+        &store,
+        NetworkId::Dev,
+        &fixture.params,
+        certified_votes::certify(&prepared.manifest().checkpoint, &[0]),
+        &ReplayManifest::Governance(prepared.manifest().clone()),
+    )
+    .unwrap();
+    let installed = PreparedInstallation::next(&store, NetworkId::Dev, &fixture.params)
+        .unwrap()
+        .unwrap()
+        .commit(&store)
+        .unwrap();
+    assert_eq!(installed.governance.params.creator_bootstrap_enabled, 0);
+    assert_eq!(
+        installed
+            .governance
+            .governance
+            .get_proposal(&id)
+            .unwrap()
+            .phase,
+        GovernancePhase::Activated
+    );
+    assert_eq!(
+        crate::bootstrap_phase::require(&store).unwrap(),
+        burst_verification::bootstrap::BootstrapPhase::Complete
+    );
+    let events = chain::load(&store, NetworkId::Dev, &fixture.params).unwrap();
+    let restored = ConfirmedReplay::replay_with_events(
+        &fixture.history(106),
+        NetworkId::Dev,
+        &fixture.params,
+        &events,
+    )
+    .unwrap();
+    assert_eq!(
+        restored.bootstrap_phase,
+        burst_verification::bootstrap::BootstrapPhase::Complete
+    );
+    assert!(restored
+        .accounts
+        .get(&address(0))
+        .unwrap()
+        .state
+        .is_verified());
+    drop(store);
+    let store = LmdbStore::open(dir.path(), 32, 32 << 20).unwrap();
+    assert_eq!(
+        crate::bootstrap_phase::require(&store).unwrap(),
+        burst_verification::bootstrap::BootstrapPhase::Complete
+    );
+}

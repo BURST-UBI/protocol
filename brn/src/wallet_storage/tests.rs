@@ -113,7 +113,7 @@ fn hash(id: u64) -> BlockHash {
 }
 
 fn fixture() -> BrnWalletState {
-    let mut state = BrnWalletState::new(Timestamp::new(1));
+    let mut state = BrnWalletState::with_initial_grant(Timestamp::new(1), 100);
     state.total_burned = 7;
     state.total_staked = 11;
     state.accrual_active = false;

@@ -33,7 +33,7 @@ impl CandidateGovernance {
             return Err("scoped key delegation is behind the release gate".into());
         }
         block.validate_format().map_err(str::to_owned)?;
-        let operation = DelegationOperation::decode(&block.delegation_payload)?;
+        let operation = DelegationOperation::decode(block.operation_payload()?)?;
         if let DelegationOperation::Ballot {
             ballot,
             grant_block,
@@ -72,6 +72,9 @@ impl CandidateGovernance {
         match operation {
             DelegationOperation::Grant(grant) => authority.apply_grant(grant)?,
             DelegationOperation::Revoke(revocation) => authority.apply_revocation(&revocation)?,
+            DelegationOperation::AuthorizedRevoke(revocation) => {
+                authority.apply_authorized_revocation(&revocation)?
+            }
             DelegationOperation::Ballot { .. } => unreachable!("ballots handled above"),
         }
         let bytes = authority.save()?;
@@ -83,7 +86,7 @@ impl CandidateGovernance {
             .map_err(|error| error.to_string())?;
         use burst_governance::signing_delegation::view::{index_key, Direction};
         if let Some(old) = old {
-            let recipient = burst_crypto::derive_address(&old.delegate);
+            let recipient = old.recipient()?;
             batch
                 .put_meta(
                     &index_key(Direction::Incoming, &recipient, &key)?,
@@ -98,7 +101,7 @@ impl CandidateGovernance {
             )
             .map_err(|e| e.to_string())?;
         if let Some(grant) = scoped::grant(&authority, &owner, &scope) {
-            let recipient = burst_crypto::derive_address(&grant.delegate);
+            let recipient = grant.recipient()?;
             batch
                 .put_meta(
                     &index_key(Direction::Incoming, &recipient, &key)?,
@@ -148,14 +151,14 @@ impl CandidateGovernance {
             return Err("invalid ballot grant dependency".into());
         }
         let DelegationOperation::Grant(grant) =
-            DelegationOperation::decode(&source.delegation_payload)?
+            DelegationOperation::decode(source.operation_payload()?)?
         else {
             return Err("ballot source is not a grant".into());
         };
         if grant.network != self.network
             || grant.genesis != self.genesis
             || grant.owner != source.account
-            || burst_crypto::derive_address(&grant.delegate) != block.account
+            || grant.recipient()? != block.account
         {
             return Err("ballot relayer or grant chain mismatch".into());
         }

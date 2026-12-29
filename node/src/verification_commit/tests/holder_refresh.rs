@@ -129,6 +129,7 @@ fn repeated_origin_events_refresh_each_holder_once_and_preserve_revocation_total
         test_time(1200),
         &mut fixture.brn,
         &mut fixture.trst,
+        0,
     )
     .unwrap();
     assert_eq!(batch.reads.get(), 3);

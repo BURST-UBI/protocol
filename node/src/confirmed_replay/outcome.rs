@@ -32,7 +32,7 @@ impl ConfirmedReplay {
         let current = history.first_block()?;
         let mut ledger = ReplayedLedger {
             bootstrap: &mut self.bootstrap_phase,
-            bootstrap_threshold: self.params.bootstrap_exit_threshold,
+            bootstrap_threshold: self.params.effective_bootstrap_threshold(),
             mutations: self.mutations.as_mut(),
             accounts: &mut self.accounts,
             pending: &mut self.pending,

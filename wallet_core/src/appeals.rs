@@ -96,12 +96,7 @@ impl NodeClient {
         let transaction = async {
             let target = parse_address(&reviewed.account)?;
             let current = self.appeal_review(&target).await?;
-            prepare(
-                &current,
-                reviewed,
-                &burst_crypto::derive_address(&keys.public),
-                now,
-            )
+            prepare(&current, reviewed, &self.signing_account(keys)?, now)
         }
         .await
         .map_err(|e| WalletError::Other(format!("appeal not submitted: {e}")))?;

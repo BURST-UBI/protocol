@@ -942,7 +942,13 @@ async fn genesis_only_brn_recovery_is_durable_before_shutdown() {
         loop {
             if let Some(bytes) = store.brn_store().get_wallet_state(&address).unwrap() {
                 let wallet: burst_brn::BrnWalletState = bincode::deserialize(&bytes).unwrap();
-                assert_eq!(wallet, burst_brn::BrnWalletState::new(Timestamp::EPOCH));
+                assert_eq!(
+                    wallet,
+                    burst_brn::BrnWalletState::with_initial_grant(
+                        Timestamp::EPOCH,
+                        burst_types::ProtocolParams::default().initial_verified_brn
+                    )
+                );
                 break;
             }
             assert!(

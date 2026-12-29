@@ -113,6 +113,10 @@ async fn signed_constitution_diff_activates_over_tcp_and_survives_reopen_and_fre
         .acquire()
         .await
         .unwrap();
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter("burst_node=info,burst_network=warn")
+        .with_test_writer()
+        .try_init();
     let directory = tempfile::tempdir().unwrap();
     let first = port();
     let mut configs = Vec::new();
@@ -124,6 +128,8 @@ async fn signed_constitution_diff_activates_over_tcp_and_survives_reopen_and_fre
             rpc_port: port(),
             enable_upnp: false,
             enable_faucet: false,
+            // The Dev creator identity has one durable signing journal.
+            enable_representative: index == 0,
             bootstrap_peers: if index == 0 {
                 vec![]
             } else {
@@ -226,11 +232,22 @@ async fn signed_constitution_diff_activates_over_tcp_and_survives_reopen_and_fre
     }
     let (hash, text) = result.unwrap().unwrap();
     nodes.push(launch(configs[2].clone()).await);
-    let late = tokio::time::timeout(Duration::from_secs(60), async {
-        wait_phase(&clients[2..], &hash, "Activated").await;
-        check(&clients[2], &hash, &text).await;
-    })
-    .await;
+    let fresh_client = clients[2].clone();
+    let fresh_hash = hash.clone();
+    let fresh_text = text.clone();
+    let mut late_journey = tokio::spawn(async move {
+        wait_phase(
+            std::slice::from_ref(&fresh_client),
+            &fresh_hash,
+            "Activated",
+        )
+        .await;
+        check(&fresh_client, &fresh_hash, &fresh_text).await;
+    });
+    let late = tokio::time::timeout(Duration::from_secs(60), &mut late_journey).await;
+    if late.is_err() {
+        late_journey.abort();
+    }
     for (stop, _) in &nodes {
         stop.shutdown();
     }
@@ -240,7 +257,7 @@ async fn signed_constitution_diff_activates_over_tcp_and_survives_reopen_and_fre
             .unwrap()
             .unwrap();
     }
-    late.unwrap();
+    late.unwrap().unwrap();
 
     for config in &configs {
         let store = burst_store_lmdb::LmdbStore::open(&config.data_dir, 32, 256 << 20).unwrap();

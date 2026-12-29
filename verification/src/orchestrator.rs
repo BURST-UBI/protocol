@@ -1044,6 +1044,34 @@ impl VerificationOrchestrator {
         Ok(())
     }
 
+    /// Direct bootstrap deactivation. The caller authenticates creator authority.
+    /// Existing panel stakes must settle before this separate identity transition.
+    pub fn creator_unverify(&mut self, wallet: &WalletAddress) -> Result<(), VerificationError> {
+        if self.has_active_challenge(wallet) {
+            return Err(VerificationError::Other(
+                "active challenge must settle before creator unverification".into(),
+            ));
+        }
+        let state = self
+            .states
+            .get_mut(wallet)
+            .ok_or_else(|| VerificationError::Other("verified wallet history is missing".into()))?;
+        if state.phase != VerificationPhase::Verified {
+            return Err(VerificationError::Other("wallet is not verified".into()));
+        }
+        state.phase = VerificationPhase::Deactivated;
+        state.selected_verifiers.clear();
+        state.votes.clear();
+        state.excluded_verifiers.clear();
+        state.endorsements.clear();
+        state.endorser_set.clear();
+        state.revote_count = 0;
+        self.prior_votes.remove(wallet);
+        self.selections.remove(wallet);
+        self.attempts.clear(wallet);
+        Ok(())
+    }
+
     /// Queue a deactivation event for the node to apply without revoking TRST.
     pub fn deactivate_wallet(&mut self, wallet: &WalletAddress) {
         self.pending_events
@@ -1242,8 +1270,9 @@ impl VerificationOrchestrator {
         verified_wallet_count: u64,
         bootstrap_threshold: u64,
     ) -> Result<(), VerificationError> {
-        if verified_wallet_count
-            >= bootstrap_threshold.min(u64::from(crate::bootstrap::MAX_BOOTSTRAP_HUMANS))
+        if bootstrap_threshold != u64::from(crate::bootstrap::MANUAL_BOOTSTRAP)
+            && verified_wallet_count
+                >= bootstrap_threshold.min(u64::from(crate::bootstrap::MAX_BOOTSTRAP_HUMANS))
         {
             return Err(VerificationError::BootstrapPhaseEnded);
         }
@@ -1305,8 +1334,9 @@ impl VerificationOrchestrator {
         bootstrap_threshold: u64,
         now: Timestamp,
     ) -> Result<(), VerificationError> {
-        if verified_wallet_count
-            >= bootstrap_threshold.min(u64::from(crate::bootstrap::MAX_BOOTSTRAP_HUMANS))
+        if bootstrap_threshold != u64::from(crate::bootstrap::MANUAL_BOOTSTRAP)
+            && verified_wallet_count
+                >= bootstrap_threshold.min(u64::from(crate::bootstrap::MAX_BOOTSTRAP_HUMANS))
         {
             return Err(VerificationError::BootstrapPhaseEnded);
         }
@@ -3239,6 +3269,42 @@ mod tests {
                 assert_eq!(eo.brn_burned, 1000);
             }
         }
+    }
+
+    #[test]
+    fn creator_unverification_clears_completed_panel_but_preserves_active_challenges() {
+        let mut verification = VerificationOrchestrator::new();
+        let params = test_params();
+        let wallet = test_addr("direct-target");
+        verify_wallet(&mut verification, &wallet, &params);
+        verification.drain_events();
+        verification.creator_unverify(&wallet).unwrap();
+        assert_eq!(
+            verification.get_state(&wallet).unwrap().phase,
+            VerificationPhase::Deactivated
+        );
+        assert!(verification.get_state(&wallet).unwrap().votes.is_empty());
+        assert!(verification.drain_events().is_empty());
+        assert!(verification.creator_unverify(&wallet).is_err());
+        verification
+            .genesis_verify_at(&wallet, &test_addr("creator"), 1, 50, Timestamp::new(100))
+            .unwrap();
+        let events = verification.drain_events();
+        assert!(
+            matches!(&events[..], [VerificationEvent::VerificationComplete { outcomes, .. }] if outcomes.verifiers.is_empty())
+        );
+        verification
+            .initiate_challenge(
+                &wallet,
+                &test_addr("challenger"),
+                true,
+                params.challenge_stake_amount,
+                crate::challenge::ChallengeReason::Fraud,
+                &params,
+            )
+            .unwrap();
+        assert!(verification.creator_unverify(&wallet).is_err());
+        assert!(verification.has_active_challenge(&wallet));
     }
 
     #[test]

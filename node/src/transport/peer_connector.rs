@@ -159,7 +159,7 @@ async fn connect_to_peer_inner(
         &mut read_half,
         &mut write_half,
         HandshakeMsg {
-            block_version: burst_ledger::CURRENT_BLOCK_VERSION,
+            block_version: burst_ledger::SUPPORTED_BLOCK_VERSION,
             wire_version: burst_types::PROTOCOL_VERSION,
             node_id: ctx.node_address.clone(),
             cookie: None,

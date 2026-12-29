@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use zeroize::Zeroizing;
 
+pub mod authority;
 pub mod operation;
 pub mod scoped;
 pub mod view;
@@ -125,17 +126,27 @@ impl Grant {
             envelope: vec![],
             signature: Signature([0; 64]),
         };
-        let context = grant.context()?;
-        let recipient = burst_crypto::ed25519_public_to_x25519(&grant.delegate.0)
-            .ok_or("invalid delegate public key")?;
-        grant.envelope =
-            burst_crypto::encrypt_delegation_key(&secondary.private.0, &recipient, &context)?;
-        grant.signature = burst_crypto::sign_message(&grant.signing_payload()?, &owner.private);
+        grant.finish_encryption(owner, &secondary.private)?;
         Ok(grant)
     }
 
+    fn finish_encryption(&mut self, owner: &KeyPair, secondary: &PrivateKey) -> Result<(), String> {
+        let context = self.context()?;
+        let recipient = burst_crypto::ed25519_public_to_x25519(&self.delegate.0)
+            .ok_or("invalid delegate public key")?;
+        let encrypted = burst_crypto::encrypt_delegation_key(&secondary.0, &recipient, &context)?;
+        self.envelope.extend_from_slice(&encrypted);
+        self.signature = burst_crypto::sign_message(&self.signing_payload()?, &owner.private);
+        Ok(())
+    }
+
     fn context(&self) -> Result<Vec<u8>, String> {
-        let mut bytes = b"BURST/delegation-context/v1\0".to_vec();
+        let mut bytes = if self.authority_binding()?.is_some() {
+            b"BURST/delegation-context/v2\0".to_vec()
+        } else {
+            b"BURST/delegation-context/v1\0".to_vec()
+        };
+        bytes.extend_from_slice(self.authority_header()?);
         bytes.extend_from_slice(&identity(
             self.network,
             self.genesis,
@@ -143,7 +154,7 @@ impl Grant {
             &self.scope,
             self.generation,
         )?);
-        if burst_crypto::derive_address(&self.delegate) == self.owner
+        if self.recipient()? == self.owner
             || burst_crypto::derive_address(&self.secondary) == self.owner
             || self.secondary == self.delegate
             || burst_crypto::ed25519_public_to_x25519(&self.delegate.0).is_none()
@@ -157,7 +168,7 @@ impl Grant {
     }
 
     fn signing_payload(&self) -> Result<Vec<u8>, String> {
-        burst_crypto::encryption::validate_delegation_envelope(&self.envelope)?;
+        burst_crypto::encryption::validate_delegation_envelope(self.encrypted_key()?)?;
         let mut bytes = b"BURST/delegation-grant/v1\0".to_vec();
         bytes.extend_from_slice(&self.context()?);
         bytes.extend_from_slice(&self.envelope);
@@ -171,9 +182,14 @@ impl Grant {
     }
 
     fn verified_payload(&self) -> Result<Vec<u8>, String> {
-        let key = burst_crypto::decode_address(self.owner.as_str()).ok_or("invalid owner")?;
+        let key = self
+            .authority_binding()?
+            .map(|binding| binding.public_key)
+            .unwrap_or(PublicKey(
+                burst_crypto::decode_address(self.owner.as_str()).ok_or("invalid owner")?,
+            ));
         let payload = self.signing_payload()?;
-        if !burst_crypto::verify_signature(&payload, &self.signature, &PublicKey(key)) {
+        if !burst_crypto::verify_signature(&payload, &self.signature, &key) {
             return Err("invalid primary-key delegation signature".into());
         }
         Ok(payload)
@@ -194,7 +210,7 @@ impl Grant {
         }
         let secret = Zeroizing::new(burst_crypto::ed25519_private_to_x25519(&delegate.0));
         let secondary =
-            burst_crypto::decrypt_delegation_key(&self.envelope, &secret, &self.context()?)?;
+            burst_crypto::decrypt_delegation_key(self.encrypted_key()?, &secret, &self.context()?)?;
         if burst_crypto::public_from_private(&secondary) != self.secondary {
             return Err("secondary key does not match grant".into());
         }
@@ -367,6 +383,9 @@ impl DelegationAuthority {
     }
     pub fn apply_revocation(&mut self, value: &Revocation) -> Result<(), String> {
         value.verify()?;
+        self.apply_checked_revocation(value)
+    }
+    fn apply_checked_revocation(&mut self, value: &Revocation) -> Result<(), String> {
         self.check_next(
             value.network,
             value.genesis,

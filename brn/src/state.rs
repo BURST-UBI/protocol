@@ -266,6 +266,8 @@ pub struct BrnWalletState {
     pub paused_intervals: crate::pauses::PauseHistory,
     /// Returned stakes not yet acknowledged by this account's signed chain.
     pub pending_releases: crate::releases::PendingReleases,
+    /// One-time credit fixed at first verification, including an explicit zero.
+    pub initial_verification_grant: Option<u128>,
 }
 
 fn default_true() -> bool {
@@ -283,7 +285,14 @@ impl BrnWalletState {
             accrual_stopped_at: None,
             paused_intervals: Default::default(),
             pending_releases: Default::default(),
+            initial_verification_grant: None,
         }
+    }
+
+    pub fn with_initial_grant(verified_at: Timestamp, amount: u128) -> Self {
+        let mut state = Self::new(verified_at);
+        state.initial_verification_grant = Some(amount);
+        state
     }
 
     /// Construct wallet state; the rate argument is ignored.
@@ -310,7 +319,11 @@ impl BrnWalletState {
                     .min(now.as_secs()),
             )
         };
-        let mut accrued = 0u128;
+        let mut accrued = if now >= self.verified_at {
+            self.initial_verification_grant.unwrap_or(0)
+        } else {
+            0
+        };
         let mut cursor = self.verified_at;
         for &(start, end) in self.paused_intervals.iter() {
             if start.as_secs() >= effective_now.as_secs() {
@@ -375,6 +388,40 @@ impl BrnWalletState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initial_grant_survives_spending_pause_and_serialization() {
+        let rates = RateHistory::new(2, Timestamp::EPOCH);
+        let mut state = BrnWalletState::with_initial_grant(Timestamp::new(10), 100);
+        assert_eq!(
+            state.available_balance_checked(&rates, Timestamp::new(9)),
+            Some(0)
+        );
+        assert_eq!(
+            state.available_balance_checked(&rates, Timestamp::new(10)),
+            Some(100)
+        );
+        state.total_burned = 80;
+        state.stop_accrual(Timestamp::new(20));
+        state.resume_accrual(Timestamp::new(30));
+        let restored =
+            BrnWalletState::from_persisted_bytes(&bincode::serialize(&state).unwrap()).unwrap();
+        assert_eq!(
+            restored.available_balance_checked(&rates, Timestamp::new(30)),
+            Some(40)
+        );
+        assert_eq!(restored.initial_verification_grant, Some(100));
+        let zero = BrnWalletState::with_initial_grant(Timestamp::new(10), 0);
+        assert_eq!(
+            zero.available_balance_checked(&rates, Timestamp::new(10)),
+            Some(0)
+        );
+        let overflowing = BrnWalletState::with_initial_grant(Timestamp::new(10), u128::MAX);
+        assert_eq!(
+            overflowing.available_balance_checked(&rates, Timestamp::new(11)),
+            None
+        );
+    }
 
     #[test]
     fn historical_query_does_not_accrue_future_part_of_closed_segment() {

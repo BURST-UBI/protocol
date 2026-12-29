@@ -193,6 +193,9 @@ impl BurstNode {
     /// subsystems. Call [`Self::start`] to begin accepting connections and
     /// processing blocks.
     pub async fn new(mut config: NodeConfig) -> Result<Self, NodeError> {
+        if config.creator_handover_required {
+            config.params.creator_handover_required = 1;
+        }
         genesis_key::validate_identity(config.network)
             .map_err(|error| NodeError::Config(error.into()))?;
         config.validate_drand_relays()?;
@@ -676,7 +679,10 @@ impl BurstNode {
         let mut brn = BrnEngine::with_rate(self.initial_params.brn_rate, Timestamp::EPOCH);
         brn.track_wallet(
             genesis_info.address.clone(),
-            burst_brn::BrnWalletState::new(Timestamp::EPOCH),
+            burst_brn::BrnWalletState::with_initial_grant(
+                Timestamp::EPOCH,
+                self.initial_params.initial_verified_brn,
+            ),
         );
         batch.initialize_brn_wallet_records_if_empty()?;
         crate::ledger_updater::persist_economics(&mut batch, &brn, &trst)
@@ -1362,6 +1368,7 @@ impl BurstNode {
                                 block.block_type,
                                 BlockType::Endorse
                                     | BlockType::Challenge
+                                    | BlockType::CreatorUnverify
                                     | BlockType::VerificationVote
                                     | BlockType::GovernanceActivation
                             ) {
@@ -2417,7 +2424,7 @@ impl BurstNode {
                                         params_hash,
                                         network_id: network,
                                         peering_port,
-                                        block_version: CURRENT_BLOCK_VERSION,
+                                        block_version: burst_ledger::SUPPORTED_BLOCK_VERSION,
                                         wire_version: burst_types::PROTOCOL_VERSION,
                                     };
                                     let exchange = async {
@@ -2750,7 +2757,10 @@ impl BurstNode {
                                     "verified genesis has no verification timestamp".into(),
                                 )
                             })?;
-                            let wallet = burst_brn::BrnWalletState::new(verified_at);
+                            let wallet = burst_brn::BrnWalletState::with_initial_grant(
+                                verified_at,
+                                self.initial_params.initial_verified_brn,
+                            );
                             let bytes = bincode::serialize(&wallet)
                                 .map_err(|error| NodeError::Other(error.to_string()))?;
                             let mut batch = self.store.tx_begin_write()?;

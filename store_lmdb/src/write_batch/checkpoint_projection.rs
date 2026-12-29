@@ -263,7 +263,11 @@ impl LmdbWriteTransaction<'_> {
                     .block_at_height(&account.address, height)?
                     .ok_or_else(|| invalid("cemented checkpoint predecessor is missing"))?;
                 if positions.get(&(account.address.clone(), height)) != Some(&hash) {
-                    return Err(invalid("checkpoint would replace cemented history"));
+                    return Err(invalid(&format!(
+                        "checkpoint would replace cemented history: account {} height {height}, local {hash}, checkpoint {:?}",
+                        account.address,
+                        positions.get(&(account.address.clone(), height)),
+                    )));
                 }
             }
         }
