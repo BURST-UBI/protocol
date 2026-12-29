@@ -29,6 +29,12 @@ pub(in crate::confirmed_replay::tests) fn prepared(
         );
         return (directory, store, fixture, epoch, now - 1);
     }
+    assert!(
+        std::env::var_os("BURST_ELECTORATE_REQUIRE_PREPARED").is_none(),
+        "missing prepared electorate for current parameters: {}; regenerate the signed fixture on a capped validation host",
+        saved.display()
+    );
+    eprintln!("electorate preparing={} target={humans}", saved.display());
     let result = std::thread::spawn(move || {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()

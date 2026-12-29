@@ -264,6 +264,7 @@ jobs:
           mkdir "$RUNNER_TEMP/burst-electorate"
           tar -xzf node/tests/fixtures/electorate-257.tar.gz -C "$RUNNER_TEMP/burst-electorate"
           echo "BURST_ELECTORATE_PREPARED=$RUNNER_TEMP/burst-electorate" >> "$GITHUB_ENV"
+          echo "BURST_ELECTORATE_REQUIRE_PREPARED=1" >> "$GITHUB_ENV"
       - run: bash tools/test-node.sh "${{ matrix.group }}"
         env:
           BURST_TEST_SLOW_SHARD: ${{ matrix.shard }}
