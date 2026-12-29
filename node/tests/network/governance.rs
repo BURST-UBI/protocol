@@ -356,6 +356,7 @@ async fn signed_governance_reaches_activation_and_replays_on_a_fresh_node() {
 mod ports;
 use ports::available_port;
 
+#[cfg(feature = "experimental-testnet")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn creator_handover_and_governed_initial_grants_survive_restart() {
     let dir = tempfile::tempdir().unwrap();
@@ -677,6 +678,7 @@ async fn creator_handover_and_governed_initial_grants_survive_restart() {
     }
 }
 
+#[cfg(feature = "experimental-testnet")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn account_key_rotation_preserves_wallet_and_replays_on_fresh_peer() {
     use burst_ledger::StateBlock;
@@ -1111,6 +1113,7 @@ async fn account_key_rotation_preserves_wallet_and_replays_on_fresh_peer() {
     }
 }
 
+#[cfg(feature = "experimental-testnet")]
 #[test]
 fn account_key_rotation_is_rejected_on_live_even_in_experimental_builds() {
     use burst_wallet_core::account_rotation;
@@ -1144,7 +1147,9 @@ fn account_key_rotation_is_rejected_on_live_even_in_experimental_builds() {
     assert_eq!(processor.unchecked_count(), 0);
 }
 
+#[cfg(feature = "experimental-testnet")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Requires BURST_ROTATION_SNAPSHOT_INPUT from the retained rotation journey"]
 async fn account_authority_survives_authenticated_snapshot_installation() {
     use burst_node::confirmed_replay::snapshot::{
         archive::AuthenticatedSnapshot, export::SnapshotExport,

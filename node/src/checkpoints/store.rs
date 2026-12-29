@@ -484,6 +484,25 @@ impl CertifiedCheckpoint {
         Ok(Self::load_chain(store, network, initial_params)?.pop())
     }
 
+    /// Read one authenticated selection even when later outcome or governance
+    /// checkpoints have advanced the chain. The entire retained chain is verified.
+    pub fn load_selection_at(
+        store: &LmdbStore,
+        network: NetworkId,
+        initial_params: &ProtocolParams,
+        height: u64,
+    ) -> Result<Option<Self>, StoreError> {
+        let events = chain::load(store, network, initial_params)?;
+        Ok(events.into_iter().find_map(|event| match event {
+            chain::CertifiedEvent::Selection(value)
+                if value.certificate().checkpoint.height == height =>
+            {
+                Some(*value)
+            }
+            _ => None,
+        }))
+    }
+
     pub fn prepare(
         store: &LmdbStore,
         network: NetworkId,

@@ -58,7 +58,7 @@ pub fn build_key_operation_for_account(
         ));
     }
     let tx = burst_transactions::Transaction::ChangeRepresentative(build_change_rep_tx(
-        &owner,
+        owner,
         &state.representative,
         now,
     )?);

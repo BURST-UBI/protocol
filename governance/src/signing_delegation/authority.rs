@@ -11,6 +11,8 @@ pub struct AuthorityBinding {
 }
 
 impl Grant {
+    // Keep the legacy grant fields explicit alongside stable owner and recipient identities.
+    #[allow(clippy::too_many_arguments)]
     pub fn create_for_account(
         keys: &KeyPair,
         owner: WalletAddress,

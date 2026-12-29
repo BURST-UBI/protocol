@@ -122,7 +122,9 @@ The focused tests live in `ledger/src/account_authority/tests.rs`,
 `governance/src/signing_delegation/authority.rs`,
 `wallet_core/src/account_recovery.rs` and `node/tests/network/governance.rs`.
 The snapshot scenario consumes the retained artifact emitted by the rotation
-journey through `BURST_ROTATION_SNAPSHOT_INPUT`. Genesis parameters must come
+journey through `BURST_ROTATION_SNAPSHOT_INPUT` and runs explicitly with
+`--ignored --exact`. Rotation network tests require `experimental-testnet`.
+Genesis parameters must come
 from the exported ledger; `NodeConfig` intentionally does not serialize them.
 
 Before expensive validation, follow `VALIDATION_WORKFLOW.md`, record exact

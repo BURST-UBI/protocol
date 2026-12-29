@@ -161,6 +161,7 @@ impl NodeClient {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_scoped_operation_for_account(
     keys: &KeyPair,
     owner: &WalletAddress,
