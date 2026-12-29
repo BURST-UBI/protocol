@@ -65,6 +65,77 @@ impl GovernanceEngine {
         }
     }
 
+    /// Authorize only the creator's one-way bootstrap handover. The node checks
+    /// the pinned creator signature; activation uses the certified governance path.
+    pub fn submit_creator_handover(
+        &mut self,
+        mut proposal: Proposal,
+        creator: &WalletAddress,
+        proposer_verified: bool,
+        params: &ProtocolParams,
+    ) -> Result<TxHash, GovernanceError> {
+        if !proposer_verified
+            || &proposal.proposer != creator
+            || params.creator_bootstrap_enabled != 1
+            || params.creator_handover_required != 1
+        {
+            return Err(GovernanceError::Other(
+                "active verified creator signature required for handover".into(),
+            ));
+        }
+        if !matches!(
+            proposal.content,
+            ProposalContent::ParameterChange {
+                param: crate::params::GovernableParam::CreatorBootstrapEnabled,
+                new_value: 0
+            }
+        ) {
+            return Err(GovernanceError::Other(
+                "handover must permanently disable creator bootstrap".into(),
+            ));
+        }
+        if self.proposals.contains_key(&proposal.hash)
+            || self.proposals.values().any(|p| {
+                matches!(
+                    p.content,
+                    ProposalContent::ParameterChange {
+                        param: crate::params::GovernableParam::CreatorBootstrapEnabled,
+                        ..
+                    }
+                ) && !matches!(
+                    p.phase,
+                    GovernancePhase::Vetoed
+                        | GovernancePhase::Rejected
+                        | GovernancePhase::Withdrawn
+                        | GovernancePhase::Conflicted
+                )
+            })
+        {
+            return Err(GovernanceError::Other(
+                "creator handover is already recorded".into(),
+            ));
+        }
+        proposal
+            .content
+            .validate_content()
+            .map_err(|e| GovernanceError::Other(e.to_string()))?;
+        let activation = proposal
+            .created_at
+            .as_secs()
+            .checked_add(params.governance_propagation_buffer_secs)
+            .ok_or_else(|| GovernanceError::Other("handover activation overflows".into()))?;
+        proposal.phase = GovernancePhase::Cooldown;
+        proposal.cooldown_started_at = Some(proposal.created_at);
+        proposal.activation_at = Some(Timestamp::new(activation));
+        let hash = proposal.hash;
+        self.timings.insert(
+            hash,
+            crate::GovernanceTiming::new(params, &proposal.content),
+        );
+        self.proposals.insert(hash, proposal);
+        Ok(hash)
+    }
+
     /// Submit a verified human's proposal. Emergencies enter voting immediately.
     ///
     /// Any verified wallet can submit. Endorsers pay the anti-spam cost.
@@ -75,6 +146,22 @@ impl GovernanceEngine {
         proposer_verified: bool,
         params: &ProtocolParams,
     ) -> Result<TxHash, GovernanceError> {
+        if matches!(
+            proposal.content,
+            ProposalContent::ParameterChange {
+                param: crate::params::GovernableParam::CreatorBootstrapEnabled
+                    | crate::params::GovernableParam::CreatorHandoverRequired,
+                ..
+            } | ProposalContent::Emergency {
+                param: crate::params::GovernableParam::CreatorBootstrapEnabled
+                    | crate::params::GovernableParam::CreatorHandoverRequired,
+                ..
+            }
+        ) {
+            return Err(GovernanceError::Other(
+                "creator bootstrap can only end through a creator-signed handover".into(),
+            ));
+        }
         if !proposer_verified {
             return Err(GovernanceError::ProposerNotVerified);
         }
@@ -1162,6 +1249,71 @@ mod tests {
     }
 
     #[test]
+    fn creator_handover_requires_creator_and_cannot_be_reversed() {
+        use crate::params::GovernableParam::CreatorBootstrapEnabled;
+        let mut params = default_params();
+        params.creator_handover_required = 1;
+        params.governance_propagation_buffer_secs = 5;
+        let mut engine = GovernanceEngine::new();
+        let mut proposal = make_proposal(100, 0);
+        proposal.content = ProposalContent::ParameterChange {
+            param: CreatorBootstrapEnabled,
+            new_value: 0,
+        };
+        assert!(engine
+            .submit_proposal(proposal.clone(), 0, true, &params)
+            .is_err());
+        assert!(engine
+            .submit_creator_handover(proposal.clone(), &other_wallet(), true, &params)
+            .is_err());
+        assert!(engine
+            .submit_creator_handover(proposal.clone(), &dummy_wallet(), false, &params)
+            .is_err());
+        let id = engine
+            .submit_creator_handover(proposal.clone(), &dummy_wallet(), true, &params)
+            .unwrap();
+        assert!(engine
+            .submit_creator_handover(proposal, &dummy_wallet(), true, &params)
+            .is_err());
+        let mut approved = engine.get_proposal(&id).unwrap().clone();
+        assert_eq!(approved.activation_at, Some(Timestamp::new(105)));
+        assert_eq!(approved.exploration_votes_yea, 0);
+        assert!(engine
+            .try_advance(&mut approved, Timestamp::new(104), &params, None)
+            .is_err());
+        engine
+            .try_advance(&mut approved, Timestamp::new(105), &params, None)
+            .unwrap();
+        let expected = engine
+            .preview_activation(&approved, &params)
+            .unwrap()
+            .params_hash();
+        engine
+            .activate_checked(&approved, &mut params, &expected)
+            .unwrap();
+        let mut restored: ProtocolParams =
+            bincode::deserialize(&bincode::serialize(&params).unwrap()).unwrap();
+        assert_eq!(restored.creator_bootstrap_enabled, 0);
+        assert_eq!(restored.effective_bootstrap_threshold(), 0);
+        assert!(CreatorBootstrapEnabled.apply(&mut restored, 1).is_err());
+        let mut repeat = make_proposal(106, 0);
+        repeat.hash = TxHash::new([9; 32]);
+        repeat.content = ProposalContent::ParameterChange {
+            param: CreatorBootstrapEnabled,
+            new_value: 0,
+        };
+        assert!(engine
+            .submit_creator_handover(repeat, &dummy_wallet(), true, &restored)
+            .is_err());
+        assert!(engine
+            .submit_proposal(make_proposal(106, 0), 0, true, &restored)
+            .is_err()); // duplicate id
+        let mut ordinary = make_proposal(107, 0);
+        ordinary.hash = TxHash::new([10; 32]);
+        assert!(engine.submit_proposal(ordinary, 0, true, &restored).is_ok());
+    }
+
+    #[test]
     fn constitutional_diffs_use_constitution_thresholds_and_queue_exact_operations() {
         let mut engine = GovernanceEngine::new();
         let mut proposal = make_proposal(1, 10);
@@ -2084,6 +2236,27 @@ mod tests {
 
         assert!(engine.activate(&proposal, &mut params).is_ok());
         assert_eq!(params.brn_rate, new_rate);
+    }
+
+    #[test]
+    fn initial_verified_brn_is_community_governed_including_zero() {
+        let mut params = default_params();
+        assert_eq!(params.initial_verified_brn, 100 * burst_types::BRN_UNIT);
+        for amount in [25 * burst_types::BRN_UNIT, 0] {
+            let mut engine = GovernanceEngine::new();
+            let mut proposal = make_proposal(0, 10);
+            proposal.content = ProposalContent::ParameterChange {
+                param: crate::params::GovernableParam::InitialVerifiedBrn,
+                new_value: amount,
+            };
+            engine
+                .submit_proposal(proposal.clone(), 0, true, &params)
+                .unwrap();
+            proposal.phase = GovernancePhase::Activation;
+            proposal.activation_at = Some(Timestamp::EPOCH);
+            engine.activate(&proposal, &mut params).unwrap();
+            assert_eq!(params.initial_verified_brn, amount);
+        }
     }
 
     #[test]

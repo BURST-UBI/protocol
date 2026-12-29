@@ -162,9 +162,28 @@ pub struct ProtocolParams {
 
     /// Required emergency approval among non-abstaining votes.
     pub emergency_supermajority_bps: u32,
+
+    /// Genesis policy: 1 requires creator-signed handover instead of a population cutoff.
+    pub creator_handover_required: u32,
+    /// Bootstrap authority is permanently retired when a creator handover sets this to 0.
+    pub creator_bootstrap_enabled: u32,
+    /// One-time raw BRN credit at first verification; zero disables future grants.
+    pub initial_verified_brn: u128,
 }
 
 impl ProtocolParams {
+    /// Internal authority policy. The maximum u32 is a manual-handover sentinel,
+    /// never a population cutoff; ordinary profiles retain the historical cap.
+    pub fn effective_bootstrap_threshold(&self) -> u32 {
+        if self.creator_bootstrap_enabled == 0 {
+            0
+        } else if self.creator_handover_required == 1 {
+            u32::MAX
+        } else {
+            self.bootstrap_exit_threshold.min(50)
+        }
+    }
+
     /// 1 BRN per hour expressed as raw units per second (rounded up).
     pub const BRN_RATE_1_PER_HOUR: u128 = BRN_UNIT / 3600 + 1; // 277_777_777_777_778
 
@@ -219,6 +238,9 @@ impl ProtocolParams {
             new_wallet_spending_limit: 0,
             new_wallet_limit_duration_secs: 0,
             bootstrap_exit_threshold: 50,
+            creator_handover_required: 0,
+            creator_bootstrap_enabled: 1,
+            initial_verified_brn: 100 * BRN_UNIT,
 
             min_work_difficulty: 0xffff_fff8_0000_0000,
             new_wallet_rate_limit_duration_secs: 30 * 24 * 3600, // 30 days

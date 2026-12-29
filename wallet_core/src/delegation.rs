@@ -9,7 +9,9 @@ pub use burst_governance::signing_delegation::view;
 use burst_types::{Signature, WalletAddress};
 
 mod client;
-pub(crate) use client::{build_delegated_ballot, build_scoped_operation, require_review};
+pub(crate) use client::{
+    build_delegated_ballot, build_scoped_operation_for_account, require_review,
+};
 
 /// Build and sign the account-block envelope for a scoped operation.
 /// Work remains zero. Grant history, scope eligibility and network admission
@@ -21,12 +23,31 @@ pub fn build_key_operation(
     params_hash: burst_types::BlockHash,
     now: burst_types::Timestamp,
 ) -> Result<burst_ledger::StateBlock, WalletError> {
+    build_key_operation_for_account(
+        state,
+        keys,
+        &burst_crypto::derive_address(&keys.public),
+        None,
+        operation,
+        params_hash,
+        now,
+    )
+}
+
+pub fn build_key_operation_for_account(
+    state: &crate::transaction_builder::AccountState,
+    keys: &burst_types::KeyPair,
+    owner: &WalletAddress,
+    authority: Option<&burst_ledger::account_authority::AccountAuthority>,
+    operation: &burst_governance::signing_delegation::operation::DelegationOperation,
+    params_hash: burst_types::BlockHash,
+    now: burst_types::Timestamp,
+) -> Result<burst_ledger::StateBlock, WalletError> {
     use crate::transaction_builder::*;
     use burst_governance::signing_delegation::operation::DelegationOperation;
-    let owner = burst_crypto::derive_address(&keys.public);
     if operation
         .identity()
-        .is_some_and(|identity| identity.2 != &owner)
+        .is_some_and(|identity| identity.2 != owner)
         || burst_crypto::public_from_private(&keys.private) != keys.public
         || state.head.is_zero()
         || state.payment_epoch.is_zero()
@@ -47,7 +68,7 @@ pub fn build_key_operation(
             burst_ledger::BlockType::Delegate,
             burst_types::BlockHash::new(grant.delegate.0),
         ),
-        DelegationOperation::Revoke(_) => (
+        DelegationOperation::Revoke(_) | DelegationOperation::AuthorizedRevoke(_) => (
             burst_ledger::BlockType::RevokeDelegation,
             burst_types::BlockHash::ZERO,
         ),
@@ -66,6 +87,16 @@ pub fn build_key_operation(
         }
     };
     block.delegation_payload = operation.encode().map_err(WalletError::TransactionBuild)?;
+    if let Some(authority) = authority {
+        if authority.public_key != keys.public {
+            return Err(WalletError::Signing(
+                "delegation account key mismatch".into(),
+            ));
+        }
+        block
+            .set_account_authority(authority)
+            .map_err(|e| WalletError::Signing(e.into()))?;
+    }
     block
         .validate_format()
         .map_err(|error| WalletError::TransactionBuild(error.into()))?;

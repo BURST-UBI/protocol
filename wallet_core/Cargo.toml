@@ -6,6 +6,7 @@ license.workspace = true
 description = "Wallet core library — key management, BRN display, TRST portfolio, tx building, delegation"
 
 [features]
+account-authority = ["burst-ledger/experimental-account-authority"]
 browser-test = []
 
 [[example]]

@@ -72,7 +72,7 @@ impl Reader {
             if block.hash != hash || block.compute_hash() != hash {
                 return Err("delegation source hash mismatch".into());
             }
-            let operation = DelegationOperation::decode(&block.delegation_payload)?;
+            let operation = DelegationOperation::decode(block.operation_payload()?)?;
             let (network, genesis, owner, scope) = operation
                 .identity()
                 .ok_or("delegation source is a ballot")?;
@@ -97,6 +97,7 @@ impl Reader {
             let generation = match &operation {
                 DelegationOperation::Grant(g) => g.generation,
                 DelegationOperation::Revoke(r) => r.generation,
+                DelegationOperation::AuthorizedRevoke(r) => r.revocation.generation,
                 _ => unreachable!(),
             };
             if authority.generation(owner, scope) != generation {
@@ -104,7 +105,8 @@ impl Reader {
             }
             let delegate = grant
                 .as_ref()
-                .map(|g| burst_crypto::derive_address(&g.delegate).to_string());
+                .map(|g| g.recipient().map(|a| a.to_string()))
+                .transpose()?;
             if match query.direction {
                 Direction::Outgoing => owner != &address,
                 Direction::Incoming => delegate.as_deref() != Some(address.as_str()),

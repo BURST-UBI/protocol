@@ -93,6 +93,11 @@ pub type HistoricalAccountPageFuture<'a> = std::pin::Pin<
 /// The node provides a concrete implementation that calls its `BlockProcessor`.
 /// This indirection breaks the `rpc → node → rpc` circular dependency.
 pub trait BlockProcessorCallback: Send + Sync {
+    /// Explicit operator trust in a private Test creator node, not peer freshness proof.
+    fn isolated_creator_bootstrap(&self) -> bool {
+        false
+    }
+
     fn bootstrap_creator(&self) -> Result<burst_types::WalletAddress, String> {
         Err("bootstrap identity is unavailable".into())
     }

@@ -102,6 +102,7 @@ struct Header {
     accrual_stopped_at: Option<Timestamp>,
     pauses: u64,
     releases: u64,
+    initial_verification_grant: Option<u128>,
 }
 
 impl From<&BrnWalletState> for Header {
@@ -115,6 +116,7 @@ impl From<&BrnWalletState> for Header {
             accrual_stopped_at: state.accrual_stopped_at,
             pauses: state.paused_intervals.len() as u64,
             releases: state.pending_releases.len() as u64,
+            initial_verification_grant: state.initial_verification_grant,
         }
     }
 }
@@ -220,6 +222,7 @@ pub fn decode<K: AsRef<[u8]>, V: AsRef<[u8]>>(
         return Err(invalid());
     }
     let mut state = BrnWalletState::new(header.verified_at);
+    state.initial_verification_grant = header.initial_verification_grant;
     state.total_burned = header.total_burned;
     state.total_staked = header.total_staked;
     state.accrual_active = header.accrual_active;

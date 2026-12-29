@@ -16,6 +16,10 @@ pub struct NodeClient {
     http: reqwest::Client,
     node_url: String,
     pub(crate) expected_signing_grant: burst_types::BlockHash,
+    pub(crate) account_authority: Option<(
+        WalletAddress,
+        burst_ledger::account_authority::AccountAuthority,
+    )>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) payment_journal: Option<std::path::PathBuf>,
 }
@@ -32,6 +36,7 @@ impl NodeClient {
             http,
             node_url: node_url.into(),
             expected_signing_grant: burst_types::BlockHash::ZERO,
+            account_authority: None,
             #[cfg(not(target_arch = "wasm32"))]
             payment_journal: None,
         })

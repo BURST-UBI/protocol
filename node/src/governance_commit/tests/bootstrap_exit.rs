@@ -310,3 +310,114 @@ fn creator_veto_is_authenticated_by_identity_and_one_way_bootstrap_state() {
         );
     }
 }
+
+#[test]
+fn creator_signed_handover_retires_manual_bootstrap_atomically_after_fifty() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = LmdbStore::open(dir.path(), 32, 16 << 20).unwrap();
+    let mut state = candidate();
+    state.params.creator_handover_required = 1;
+    state.params.governance_propagation_buffer_secs = 0;
+    let mut batch = store.tx_begin_write().unwrap();
+    for seed in 0..51 {
+        let address =
+            burst_crypto::derive_address(&burst_crypto::keypair_from_seed(&[seed; 32]).public);
+        let mut account = burst_store::account::AccountInfo::unopened(address);
+        account.state = burst_types::WalletState::Verified;
+        batch.put_account_info(&account, false).unwrap();
+    }
+    crate::bootstrap_phase::initialize(&mut batch, &state.params).unwrap();
+    assert_eq!(
+        crate::bootstrap_phase::observe(&mut batch, &state.params).unwrap(),
+        BootstrapPhase::Active
+    );
+    batch.commit().unwrap();
+    let mut proposal = block(BlockType::GovernanceProposal);
+    proposal.link = BlockHash::new(
+        ProposalContent::ParameterChange {
+            param: GovernableParam::CreatorBootstrapEnabled,
+            new_value: 0,
+        }
+        .encode_compact()
+        .unwrap(),
+    );
+    proposal.origin = TxHash::ZERO;
+    proposal.transaction = TxHash::ZERO;
+    proposal.hash = proposal.compute_hash();
+    let effect = EconomicResult::GovernanceProposal {
+        proposer: proposal.account.clone(),
+        proposal_hash: proposal.hash.into_tx_hash(),
+        content: Some(ProposalContent::ParameterChange {
+            param: GovernableParam::CreatorBootstrapEnabled,
+            new_value: 0,
+        }),
+    };
+    let mut brn = BrnEngine::new();
+    let mut trst = TrstEngine::new();
+    let mut batch = store.tx_begin_write().unwrap();
+    state
+        .apply_to(&mut batch, &proposal, &effect, &mut brn, &mut trst)
+        .unwrap();
+    batch.commit().unwrap();
+    let id = proposal.hash.into_tx_hash();
+    let mut approved = state.governance.get_proposal(&id).unwrap().clone();
+    state
+        .governance
+        .try_advance(&mut approved, proposal.timestamp, &state.params, None)
+        .unwrap();
+    *state.governance.get_proposal_mut(&id).unwrap() = approved;
+    let expected = state
+        .governance
+        .preview_activation(state.governance.get_proposal(&id).unwrap(), &state.params)
+        .unwrap()
+        .params_hash();
+    for commit in [false, true] {
+        let mut staged = state.clone();
+        let mut batch = store.tx_begin_write().unwrap();
+        staged
+            .activate_approved(
+                &mut batch,
+                id,
+                &expected,
+                proposal.timestamp,
+                &mut brn,
+                &mut trst,
+            )
+            .unwrap();
+        assert_eq!(
+            crate::bootstrap_phase::read(&batch).unwrap(),
+            BootstrapPhase::Complete
+        );
+        if commit {
+            batch.commit().unwrap();
+            state = staged;
+        } else {
+            drop(batch);
+        }
+        assert_eq!(
+            crate::bootstrap_phase::require(&store).unwrap(),
+            if commit {
+                BootstrapPhase::Complete
+            } else {
+                BootstrapPhase::Active
+            }
+        );
+    }
+    // Even corrupted/reintroduced active settings cannot reopen the persisted phase.
+    state.params.creator_bootstrap_enabled = 1;
+    let mut batch = store.tx_begin_write().unwrap();
+    assert_eq!(
+        crate::bootstrap_phase::observe(&mut batch, &state.params).unwrap(),
+        BootstrapPhase::Complete
+    );
+    assert!(state
+        .apply_to(&mut batch, &proposal, &effect, &mut brn, &mut trst)
+        .is_err());
+    batch.commit().unwrap();
+    drop(store);
+    let store = LmdbStore::open(dir.path(), 32, 16 << 20).unwrap();
+    assert_eq!(
+        crate::bootstrap_phase::require(&store).unwrap(),
+        BootstrapPhase::Complete
+    );
+}

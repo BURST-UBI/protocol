@@ -72,7 +72,7 @@ fn shared_pause_snapshots_preserve_sequence_bytes_and_exact_deltas() {
 
 // A Vec-backed wallet provides an independent encoding and interval-loop reference.
 #[derive(Serialize)]
-struct LegacyWallet<'a> {
+struct ReferenceWallet<'a> {
     verified_at: Timestamp,
     total_burned: u128,
     total_staked: u128,
@@ -80,27 +80,30 @@ struct LegacyWallet<'a> {
     accrual_stopped_at: Option<Timestamp>,
     paused_intervals: &'a Vec<(Timestamp, Timestamp)>,
     pending_releases: &'a crate::releases::PendingReleases,
+    initial_verification_grant: Option<u128>,
 }
 
 proptest! {
     #[test]
-    fn arbitrary_pause_history_keeps_legacy_balance_and_wallet_encoding(
+    fn arbitrary_pause_history_keeps_balance_and_wallet_encoding(
         raw in prop::collection::vec((0u64..1000, 0u64..1000), 0..60),
         now in 0u64..1200, rate in any::<u128>(), burned in 0u128..1000,
         staked in 0u128..1000, active in any::<bool>(), stopped in 0u64..1200,
+        grant in proptest::option::of(0u128..1000),
     ) {
         // Deliberately include unordered, overlapping and backwards intervals.
         let rows: Vec<_> = raw.into_iter().map(|(a,b)| (Timestamp::new(a),Timestamp::new(b))).collect();
         let mut wallet = BrnWalletState::new(Timestamp::new(10));
         wallet.paused_intervals = rows.clone().into();
         wallet.total_burned = burned;
+        wallet.initial_verification_grant = grant;
         wallet.total_staked = staked;
         wallet.accrual_active = active;
         wallet.accrual_stopped_at = Some(Timestamp::new(stopped));
         let rates = RateHistory::new(rate, Timestamp::EPOCH);
         let effective = Timestamp::new(if active { now } else { stopped.min(now) });
         let expected = (|| {
-            let mut sum = 0u128;
+            let mut sum = if now >= 10 { grant.unwrap_or(0) } else { 0 };
             let mut cursor = wallet.verified_at;
             for &(start, end) in &rows {
                 if start >= effective { break; }
@@ -111,9 +114,9 @@ proptest! {
                 .checked_sub(burned)?.checked_sub(staked)
         })();
         prop_assert_eq!(wallet.available_balance_checked(&rates, Timestamp::new(now)), expected);
-        let old = LegacyWallet { verified_at: wallet.verified_at, total_burned: burned,
+        let old = ReferenceWallet { verified_at: wallet.verified_at, total_burned: burned,
             total_staked: staked, accrual_active: active, accrual_stopped_at: wallet.accrual_stopped_at,
-            paused_intervals: &rows, pending_releases: &wallet.pending_releases };
+            paused_intervals: &rows, pending_releases: &wallet.pending_releases, initial_verification_grant: grant };
         let bytes = bincode::serialize(&old).unwrap();
         prop_assert_eq!(bincode::serialize(&wallet).unwrap(), bytes.clone());
         prop_assert_eq!(BrnWalletState::from_persisted_bytes(&bytes).unwrap(), wallet);

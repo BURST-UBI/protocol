@@ -23,6 +23,12 @@ macro_rules! parameters {
                 match self { $(Self::$variant => (params.$field as u128, <$ty>::MAX as u128, view::Unit::$unit),)+ }
             }
             pub(crate) fn apply(&self, params: &mut ProtocolParams, value: u128) -> Result<(), GovernanceError> {
+                if matches!(self, Self::CreatorHandoverRequired) {
+                    return Err(GovernanceError::Other("creator handover policy is fixed at genesis".into()));
+                }
+                if matches!(self, Self::CreatorBootstrapEnabled) && (params.creator_bootstrap_enabled != 1 || value != 0) {
+                    return Err(GovernanceError::Other("creator handover is permanently one-way from 1 to 0".into()));
+                }
                 match self { $(Self::$variant => {
                     params.$field = <$ty>::try_from(value).map_err(|_| GovernanceError::Other(
                         concat!("parameter value exceeds ", stringify!($ty)).into()))?;
@@ -74,6 +80,9 @@ parameters! {
     EmergencyVotingDurationSecs => emergency_voting_duration_secs: u64, Seconds;
     EmergencyQuorumBps => emergency_quorum_bps: u32, BasisPoints;
     EmergencySupermajorityBps => emergency_supermajority_bps: u32, BasisPoints;
+    CreatorBootstrapEnabled => creator_bootstrap_enabled: u32, Count;
+    CreatorHandoverRequired => creator_handover_required: u32, Count;
+    InitialVerifiedBrn => initial_verified_brn: u128, Brn;
 }
 
 impl GovernableParam {
@@ -81,6 +90,7 @@ impl GovernableParam {
     pub fn category(&self) -> &'static str {
         match self {
             Self::BrnRate
+            | Self::InitialVerifiedBrn
             | Self::TrstExpirySecs
             | Self::NewWalletSpendingLimit
             | Self::NewWalletLimitDurationSecs => "economic",
@@ -96,6 +106,8 @@ impl GovernableParam {
             | Self::ChallengeRewardBps
             | Self::ChallengeRewardCap
             | Self::BootstrapExitThreshold
+            | Self::CreatorBootstrapEnabled
+            | Self::CreatorHandoverRequired
             | Self::MinVerificationAgeSecs
             | Self::NeitherPenaltyCooldownSecs
             | Self::NeitherPenaltyThresholdBps

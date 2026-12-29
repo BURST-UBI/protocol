@@ -12,6 +12,8 @@
 //! - Voting interface
 //! - Group trust policy evaluation
 
+pub mod account_recovery;
+pub mod account_rotation;
 pub mod appeals;
 pub mod auto_merge;
 pub mod balance;

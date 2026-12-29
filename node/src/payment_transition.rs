@@ -26,6 +26,7 @@ pub(crate) fn supports(kind: &BlockType) -> bool {
             | BlockType::RejectReceive
             | BlockType::ChangeRepresentative
             | BlockType::ChangeSigner
+            | BlockType::RotateKey
             | BlockType::Merge
             | BlockType::VerifierOptIn
             | BlockType::VerifierOptOut
@@ -87,6 +88,7 @@ pub(crate) fn authenticate_contents(
                 | BlockType::VerifierOptOut
                 | BlockType::VerificationVote
                 | BlockType::Challenge
+                | BlockType::CreatorUnverify
         ))
     {
         return Err(invalid("unsupported block version, contents or parameters"));
@@ -128,9 +130,15 @@ fn authenticate_with_signer(
     {
         return Err(invalid("unsupported block version, contents or parameters"));
     }
-    let key = burst_crypto::decode_address(signer.as_str())
-        .ok_or_else(|| invalid("invalid signer address"))?;
-    if !burst_crypto::verify_signature(block.hash.as_bytes(), &block.signature, &PublicKey(key)) {
+    let key = if block.block_type == BlockType::Epoch {
+        PublicKey(
+            burst_crypto::decode_address(signer.as_str())
+                .ok_or_else(|| invalid("invalid signer address"))?,
+        )
+    } else {
+        block.account_authority().map_err(invalid)?.public_key
+    };
+    if !burst_crypto::verify_signature(block.hash.as_bytes(), &block.signature, &key) {
         return Err(invalid("invalid block signature"));
     }
     if burst_crypto::decode_address(block.representative.as_str()).is_none() {

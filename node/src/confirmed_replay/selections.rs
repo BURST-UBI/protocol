@@ -280,7 +280,10 @@ impl<'a, S: SelectionSource + ?Sized> Selections<'a, S> {
         if let Some(panel) = panel {
             dependencies.extend(panel.vote_hashes());
         }
-        if block.block_type == BlockType::Challenge {
+        if matches!(
+            block.block_type,
+            BlockType::Challenge | BlockType::CreatorUnverify
+        ) {
             let target = crate::block_economics::wallet_from_link(&block.link)
                 .ok_or_else(|| invalid("challenge target is invalid"))?;
             if let Some(context) = self

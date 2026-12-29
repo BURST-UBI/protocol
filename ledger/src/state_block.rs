@@ -58,6 +58,10 @@ pub enum BlockType {
     ChangeSigner,
     /// Explicit creator veto of an approved proposal, only during bootstrap.
     GovernanceVeto,
+    /// Creator-authorized loss of verification during bootstrap; preserves balances.
+    CreatorUnverify,
+    /// Replace account signing authority without replacing account identity.
+    RotateKey,
 }
 
 /// Current state block version.
@@ -170,15 +174,27 @@ impl StateBlock {
     /// Does not authenticate the block or validate balances against ledger state.
     /// The peer-envelope size bound is checked separately by `fits_p2p_message`.
     pub fn validate_format(&self) -> Result<(), &'static str> {
-        if self.version != CURRENT_BLOCK_VERSION {
+        if self.version != CURRENT_BLOCK_VERSION
+            && self.version != crate::account_authority::AUTHORITY_BLOCK_VERSION
+        {
             return Err("unsupported block version");
+        }
+        if self.version == crate::account_authority::AUTHORITY_BLOCK_VERSION
+            && !crate::account_authority::ACCOUNT_AUTHORITY_ENABLED
+            && !cfg!(test)
+        {
+            return Err("account authority format is experimental");
+        }
+        let operation_payload = self.operation_payload()?;
+        if self.block_type == BlockType::RotateKey {
+            self.validate_rotation()?;
         }
         if self.block_type == BlockType::Epoch
             && (!self.link.is_zero()
                 || !self.origin.is_zero()
                 || !self.transaction.is_zero()
                 || !self.release_sources.is_empty()
-                || !self.delegation_payload.is_empty())
+                || !operation_payload.is_empty())
         {
             return Err("epoch marker cannot contain an account action");
         }
@@ -186,9 +202,17 @@ impl StateBlock {
             && (self.previous.is_zero()
                 || self.link.is_zero()
                 || !self.origin.is_zero()
-                || !self.delegation_payload.is_empty())
+                || !operation_payload.is_empty())
         {
             return Err("invalid bootstrap governance veto");
+        }
+        if self.block_type == BlockType::CreatorUnverify
+            && (self.previous.is_zero()
+                || self.link.is_zero()
+                || !self.origin.is_zero()
+                || !operation_payload.is_empty())
+        {
+            return Err("invalid creator unverification");
         }
         if self.block_type == BlockType::ChangeSigner
             && (self.previous.is_zero()
@@ -196,13 +220,13 @@ impl StateBlock {
                 || !self.origin.is_zero()
                 || !self.transaction.is_zero()
                 || !self.release_sources.is_empty()
-                || !self.delegation_payload.is_empty())
+                || !operation_payload.is_empty())
         {
             return Err("invalid signing-device handoff");
         }
-        if !self.delegation_payload.is_empty() {
+        if self.block_type != BlockType::RotateKey && !operation_payload.is_empty() {
             use burst_governance::signing_delegation::operation::DelegationOperation;
-            let operation = DelegationOperation::decode(&self.delegation_payload)
+            let operation = DelegationOperation::decode(operation_payload)
                 .map_err(|_| "invalid delegation payload")?;
             if operation
                 .identity()
@@ -211,11 +235,23 @@ impl StateBlock {
             {
                 return Err("delegation owner or origin mismatch");
             }
+            let authority = self.account_authority()?;
+            operation
+                .validate_authority(&authority.public_key, authority.generation)
+                .map_err(|_| "delegation authority mismatch")?;
+            if self.version < crate::account_authority::AUTHORITY_BLOCK_VERSION
+                && (matches!(&operation, DelegationOperation::AuthorizedRevoke(_))
+                    || matches!(&operation, DelegationOperation::Grant(g) if g.authority_binding().map_err(|_| "invalid grant authority")?.is_some()))
+            {
+                return Err("delegation authority requires versioned account authority");
+            }
             match (&self.block_type, operation) {
                 (BlockType::Delegate, DelegationOperation::Grant(grant))
                     if self.link.as_bytes() == &grant.delegate.0 => {}
-                (BlockType::RevokeDelegation, DelegationOperation::Revoke(_))
-                    if self.link.is_zero() => {}
+                (
+                    BlockType::RevokeDelegation,
+                    DelegationOperation::Revoke(_) | DelegationOperation::AuthorizedRevoke(_),
+                ) if self.link.is_zero() => {}
                 (BlockType::GovernanceVote, DelegationOperation::Ballot { ballot, .. })
                     if self.link.into_tx_hash() == ballot.proposal
                         && self.transaction.as_bytes()[0]
@@ -227,8 +263,10 @@ impl StateBlock {
                 _ => return Err("delegation payload does not match its operation"),
             }
         }
-        if !matches!(self.block_type, BlockType::Endorse | BlockType::Challenge)
-            && !self.target_head.is_zero()
+        if !matches!(
+            self.block_type,
+            BlockType::Endorse | BlockType::Challenge | BlockType::CreatorUnverify
+        ) && !self.target_head.is_zero()
         {
             return Err("target reference is only allowed on endorsement or challenge blocks");
         }
@@ -279,6 +317,9 @@ impl StateBlock {
         &self,
         previous: Option<&StateBlock>,
     ) -> Result<(), &'static str> {
+        if self.block_type == BlockType::RotateKey {
+            self.verify_rotation_proof()?;
+        }
         let expected = match previous {
             Some(previous)
                 if previous.account == self.account && previous.hash == self.previous =>
@@ -292,6 +333,25 @@ impl StateBlock {
         if self.signing_grant != expected {
             return Err("signing-device grant is no longer active");
         }
+        if self.version == crate::account_authority::AUTHORITY_BLOCK_VERSION
+            || previous.is_some_and(|block| {
+                block.version == crate::account_authority::AUTHORITY_BLOCK_VERSION
+            })
+        {
+            let authority = match previous {
+                Some(previous) => previous.successor_authority()?,
+                None => crate::account_authority::AccountAuthority {
+                    public_key: burst_types::PublicKey(
+                        burst_crypto::decode_address(self.account.as_str())
+                            .ok_or("invalid account address")?,
+                    ),
+                    generation: BlockHash::ZERO,
+                },
+            };
+            if self.account_authority()? != authority {
+                return Err("account signing authority is no longer active");
+            }
+        }
         if self.block_type == BlockType::Epoch {
             let previous = previous.ok_or("epoch marker requires an open account")?;
             if self.representative != previous.representative
@@ -301,7 +361,10 @@ impl StateBlock {
                 return Err("epoch marker cannot change balances or representative");
             }
         }
-        if self.block_type == BlockType::ChangeSigner {
+        if matches!(
+            self.block_type,
+            BlockType::ChangeSigner | BlockType::RotateKey
+        ) {
             let previous = previous.ok_or("signing handoff requires an open account")?;
             if self.representative != previous.representative
                 || self.brn_spent != previous.brn_spent
@@ -341,11 +404,14 @@ impl StateBlock {
     /// Address-valued links are not block dependencies. This extracts references;
     /// it does not establish their existence or validate the referenced operations.
     fn dependency_heads(&self) -> [Option<BlockHash>; 4] {
-        let delegation_dependency = if self.delegation_payload.is_empty() {
+        let operation_payload = self.operation_payload().unwrap_or(&[]);
+        let delegation_dependency = if operation_payload.is_empty()
+            || self.block_type == BlockType::RotateKey
+        {
             None
         } else {
             burst_governance::signing_delegation::operation::DelegationOperation::decode(
-                &self.delegation_payload,
+                operation_payload,
             )
             .ok()
             .and_then(|operation| match operation {
@@ -431,6 +497,8 @@ impl StateBlock {
             BlockType::GovernanceWithdraw => 20,
             BlockType::ChangeSigner => 21,
             BlockType::GovernanceVeto => 22,
+            BlockType::CreatorUnverify => 23,
+            BlockType::RotateKey => 24,
         };
         buffer.push(block_type_byte);
 
@@ -470,7 +538,8 @@ impl StateBlock {
 
     /// Verify this block's proof-of-work meets the minimum difficulty.
     pub fn verify_work(&self, min_difficulty: u64) -> bool {
-        self.version == CURRENT_BLOCK_VERSION
+        (self.version == CURRENT_BLOCK_VERSION
+            || self.version == crate::account_authority::AUTHORITY_BLOCK_VERSION)
             && validate_work(&self.work_root(), self.work, min_difficulty)
     }
 

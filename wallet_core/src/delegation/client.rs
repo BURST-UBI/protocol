@@ -46,7 +46,7 @@ impl NodeClient {
                     || grant.scope != scope
                     || grant.generation != generation
                     || entry.delegate.as_deref()
-                        != Some(burst_crypto::derive_address(&grant.delegate).as_str())
+                        != Some(grant.recipient().map_err(WalletError::Node)?.as_str())
                     || matches!(query.direction, view::Direction::Incoming)
                         && entry.delegate.as_deref() != Some(query.account.as_str())
                 {
@@ -78,7 +78,7 @@ impl NodeClient {
     ) -> Result<ProcessResponse, WalletError> {
         let page = self
             .delegation_keys(&view::Query {
-                account: burst_crypto::derive_address(&keys.public).to_string(),
+                account: self.signing_account(keys)?.to_string(),
                 direction: view::Direction::Outgoing,
                 scope: Some(scope.clone()),
                 cursor: None,
@@ -90,8 +90,43 @@ impl NodeClient {
                 "the node's network changed; review delegation again".into(),
             ));
         }
-        let operation = build_scoped_operation(keys, scope, delegate, expected_generation, &page)?;
-        self.submit_delegation_key_operation_signed(keys, &operation)
+        let recipient_key = if let Some(recipient) = delegate {
+            Some(
+                self.confirmed_account_authority(recipient)
+                    .await?
+                    .public_key,
+            )
+        } else {
+            None
+        };
+        let owner = self.signing_account(keys)?;
+        let authority = match &self.account_authority {
+            Some((_, authority)) => Some(authority.clone()),
+            None if recipient_key.as_ref().is_some_and(|key| {
+                Some(burst_crypto::derive_address(key)).as_ref() != delegate
+            }) =>
+            {
+                Some(self.confirmed_account_authority(&owner).await?)
+            }
+            None => None,
+        };
+        let operation = build_scoped_operation_for_account(
+            keys,
+            &owner,
+            authority.as_ref(),
+            scope,
+            delegate,
+            recipient_key.as_ref(),
+            expected_generation,
+            &page,
+        )?;
+        let client = if let Some(authority) = authority {
+            self.clone().with_account_authority(owner, authority)
+        } else {
+            self.clone()
+        };
+        client
+            .submit_delegation_key_operation_signed(keys, &operation)
             .await
     }
 
@@ -126,17 +161,22 @@ impl NodeClient {
     }
 }
 
-pub(crate) fn build_scoped_operation(
+pub(crate) fn build_scoped_operation_for_account(
     keys: &KeyPair,
+    owner: &WalletAddress,
+    authority: Option<&burst_ledger::account_authority::AccountAuthority>,
     scope: &view::ScopeChoice,
     delegate: Option<&WalletAddress>,
+    recipient_key: Option<&burst_types::PublicKey>,
     expected_generation: &str,
     page: &view::Page,
 ) -> Result<DelegationOperation, WalletError> {
     require_review(page, expected_generation)?;
-    if page.entries.first().is_some_and(|entry| {
-        entry.owner != burst_crypto::derive_address(&keys.public).as_str() || entry.scope != *scope
-    }) {
+    if page
+        .entries
+        .first()
+        .is_some_and(|entry| entry.owner != owner.as_str() || entry.scope != *scope)
+    {
         return Err(WalletError::TransactionBuild(
             "delegation owner or scope mismatch".into(),
         ));
@@ -148,6 +188,51 @@ pub(crate) fn build_scoped_operation(
         .ok_or_else(|| WalletError::TransactionBuild("invalid delegation generation".into()))?;
     let scope = scope.resolve().map_err(WalletError::TransactionBuild)?;
     let genesis = parse_hash(&page.genesis)?;
+    if let Some(authority) = authority {
+        use burst_governance::signing_delegation::authority::{
+            AuthorityBinding, AuthorizedRevocation,
+        };
+        let binding = AuthorityBinding {
+            public_key: authority.public_key.clone(),
+            generation: authority.generation,
+        };
+        return if let Some(delegate) = delegate {
+            let key = recipient_key.ok_or_else(|| {
+                WalletError::TransactionBuild("missing current delegation recipient key".into())
+            })?;
+            Grant::create_for_account(
+                keys,
+                owner.clone(),
+                binding,
+                delegate,
+                key.clone(),
+                scope,
+                generation,
+                page.network,
+                genesis,
+            )
+            .map(DelegationOperation::Grant)
+            .map_err(WalletError::TransactionBuild)
+        } else {
+            AuthorizedRevocation::create(
+                keys,
+                owner.clone(),
+                binding,
+                scope,
+                generation,
+                page.network,
+                genesis,
+            )
+            .map(DelegationOperation::AuthorizedRevoke)
+            .map_err(WalletError::TransactionBuild)
+        };
+    }
+    if recipient_key.is_some_and(|key| Some(burst_crypto::derive_address(key)).as_ref() != delegate)
+    {
+        return Err(WalletError::TransactionBuild(
+            "Bind the sender's account authority before delegating to a rotated recipient".into(),
+        ));
+    }
     let operation = if let Some(delegate) = delegate {
         let public = burst_crypto::decode_address(delegate.as_str())
             .ok_or_else(|| WalletError::TransactionBuild("invalid delegate address".into()))?;

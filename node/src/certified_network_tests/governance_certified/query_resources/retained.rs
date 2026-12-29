@@ -37,10 +37,11 @@ fn read_query_inputs(source: &std::path::Path) -> Result<SnapshotInputs, String>
         .as_u64()
         .ok_or("missing saved population")?;
     let direct = crate::verification_test_support::governance_fixture_params(
-        params.bootstrap_exit_threshold,
+        params.effective_bootstrap_threshold(),
     );
     let electorate = crate::verification_test_support::electorate_params(direct.clone());
-    let supported = (params == direct && population <= u64::from(params.bootstrap_exit_threshold))
+    let supported = (params == direct
+        && population <= u64::from(params.effective_bootstrap_threshold()))
         || params == electorate;
     if !(3..=100_000).contains(&population) || !supported {
         return Err("saved governance population or parameters are incompatible".into());

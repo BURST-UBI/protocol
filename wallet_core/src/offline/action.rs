@@ -120,9 +120,8 @@ impl OfflineActionContext {
     pub fn sign(&self, keys: &KeyPair, now: Timestamp) -> Result<SignedOfflineAction, WalletError> {
         let signing = &self.signing;
         super::validate_ancestry(&signing.account, signing.state.head, &signing.ancestry)?;
-        if burst_crypto::public_from_private(&keys.private) != keys.public
-            || burst_crypto::derive_address(&keys.public) != signing.account
-            || signing.state.head.is_zero()
+        signing.check_keys(keys)?;
+        if signing.state.head.is_zero()
             || signing.state.payment_epoch.is_zero()
             || signing.params_hash.is_zero()
         {
@@ -167,16 +166,29 @@ impl OfflineActionContext {
                         "delegation network mismatch".into(),
                     ));
                 }
-                let operation = crate::delegation::build_scoped_operation(
+                let recipient_key: Option<burst_types::PublicKey> = self
+                    .review
+                    .get("recipient_public_key")
+                    .map(|value| serde_json::from_value(value.clone()))
+                    .transpose()
+                    .map_err(|e| {
+                        WalletError::TransactionBuild(format!("invalid recipient key: {e}"))
+                    })?;
+                let operation = crate::delegation::build_scoped_operation_for_account(
                     keys,
+                    &signing.account,
+                    signing.authority.as_ref(),
                     scope,
                     delegate.as_ref(),
+                    recipient_key.as_ref(),
                     generation,
                     &page,
                 )?;
-                crate::delegation::build_key_operation(
+                crate::delegation::build_key_operation_for_account(
                     &signing.state,
                     keys,
+                    &signing.account,
+                    signing.authority.as_ref(),
                     &operation,
                     signing.params_hash,
                     now,
@@ -189,9 +201,11 @@ impl OfflineActionContext {
             } => {
                 let operation =
                     crate::delegation::build_delegated_ballot(keys, entry, *proposal, *vote)?;
-                crate::delegation::build_key_operation(
+                crate::delegation::build_key_operation_for_account(
                     &signing.state,
                     keys,
+                    &signing.account,
+                    signing.authority.as_ref(),
                     &operation,
                     signing.params_hash,
                     now,
@@ -330,7 +344,7 @@ impl OfflineActionContext {
                 block
             }
         };
-        block.hash = block.compute_hash();
+        signing.bind_authority(&mut block)?;
         if !signing.work.apply_to(&mut block, signing.threshold) {
             return Err(WalletError::TransactionBuild(
                 "offline action has invalid prepared work".into(),

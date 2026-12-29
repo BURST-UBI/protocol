@@ -125,3 +125,63 @@ fn creator_endorsements_lose_special_authority_permanently_after_exit() {
         BootstrapPhase::Complete
     );
 }
+
+#[test]
+fn manual_creator_verification_continues_after_fifty_identities() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = LmdbStore::open(dir.path(), 32, 16 << 20).unwrap();
+    let params = ProtocolParams {
+        creator_handover_required: 1,
+        ..ProtocolParams::default()
+    };
+    let genesis = crate::genesis_state::block(NetworkId::Dev, &params);
+    let mut batch = store.tx_begin_write().unwrap();
+    batch
+        .put_block_with_account(
+            &genesis.hash,
+            &bincode::serialize(&genesis).unwrap(),
+            &genesis.account,
+            1,
+        )
+        .unwrap();
+    for seed in 0..51 {
+        let address =
+            burst_crypto::derive_address(&burst_crypto::keypair_from_seed(&[seed; 32]).public);
+        let mut account = burst_store::account::AccountInfo::unopened(address);
+        account.state = burst_types::WalletState::Verified;
+        if seed == 0 {
+            account.head = genesis.hash;
+        }
+        batch.put_account_info(&account, false).unwrap();
+    }
+    crate::bootstrap_phase::initialize(&mut batch, &params).unwrap();
+    let mut block = endorsement();
+    let target = burst_crypto::keypair_from_seed(&[99; 32]);
+    block.link = BlockHash::new(target.public.0);
+    block.previous = genesis.hash;
+    block.params_hash = params.params_hash();
+    block.hash = block.compute_hash();
+    let mut orchestrator = VerificationOrchestrator::new();
+    let mut brn = BrnEngine::new();
+    let mut trst = TrstEngine::new();
+    crate::ledger_updater::stage_block(&mut batch, &block, None, 0, None, None).unwrap();
+    apply(
+        &mut batch,
+        &block,
+        10,
+        NetworkId::Dev,
+        &params,
+        &mut orchestrator,
+        (&mut brn, &mut trst),
+    )
+    .unwrap();
+    assert!(batch
+        .get_account(&burst_crypto::derive_address(&target.public))
+        .unwrap()
+        .state
+        .is_verified());
+    assert_eq!(
+        crate::bootstrap_phase::read(&batch).unwrap(),
+        BootstrapPhase::Active
+    );
+}

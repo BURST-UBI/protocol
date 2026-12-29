@@ -250,6 +250,7 @@ fn arb_brn_wallet_state() -> impl Strategy<Value = BrnWalletState> {
         .prop_map(
             |(verified_at, burned, staked, active, stopped)| BrnWalletState {
                 verified_at,
+                initial_verification_grant: Some(100),
                 total_burned: burned,
                 total_staked: staked,
                 accrual_active: active,

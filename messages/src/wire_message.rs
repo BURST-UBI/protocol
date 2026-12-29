@@ -80,7 +80,7 @@ pub struct HandshakeMsg {
 
 impl HandshakeMsg {
     pub fn supports_current_protocol(&self) -> bool {
-        self.block_version == burst_ledger::CURRENT_BLOCK_VERSION
+        self.block_version == burst_ledger::SUPPORTED_BLOCK_VERSION
             && self.wire_version == burst_types::PROTOCOL_VERSION
     }
 }
@@ -209,7 +209,7 @@ mod tests {
             params_hash: burst_types::BlockHash::default(),
             network_id: NetworkId::Live,
             peering_port: 7076,
-            block_version: CURRENT_BLOCK_VERSION,
+            block_version: burst_ledger::SUPPORTED_BLOCK_VERSION,
             wire_version: burst_types::PROTOCOL_VERSION,
         });
         let bytes = msg.encode().unwrap();
@@ -235,15 +235,15 @@ mod tests {
             params_hash: BlockHash::ZERO,
             network_id: NetworkId::Dev,
             peering_port: 27076,
-            block_version: CURRENT_BLOCK_VERSION,
+            block_version: burst_ledger::SUPPORTED_BLOCK_VERSION,
             wire_version: burst_types::PROTOCOL_VERSION,
         };
         assert!(handshake.supports_current_protocol());
         handshake.block_version = 1;
         assert!(!handshake.supports_current_protocol());
-        handshake.block_version = CURRENT_BLOCK_VERSION + 1;
+        handshake.block_version = burst_ledger::SUPPORTED_BLOCK_VERSION + 1;
         assert!(!handshake.supports_current_protocol());
-        handshake.block_version = CURRENT_BLOCK_VERSION;
+        handshake.block_version = burst_ledger::SUPPORTED_BLOCK_VERSION;
         handshake.wire_version = burst_types::PROTOCOL_VERSION - 1;
         assert!(!handshake.supports_current_protocol());
         handshake.wire_version = burst_types::PROTOCOL_VERSION + 1;
@@ -265,7 +265,7 @@ mod tests {
             params_hash: burst_types::BlockHash::default(),
             network_id: NetworkId::Dev,
             peering_port: 27076,
-            block_version: CURRENT_BLOCK_VERSION,
+            block_version: burst_ledger::SUPPORTED_BLOCK_VERSION,
             wire_version: burst_types::PROTOCOL_VERSION,
         });
         let bytes = msg.encode().unwrap();

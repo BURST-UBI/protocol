@@ -20,6 +20,10 @@ pub(crate) const fn appeals(network: NetworkId) -> bool {
     burst_verification::META_CHALLENGES_ENABLED || experimental(network)
 }
 
+pub(crate) const fn account_authority(network: NetworkId) -> bool {
+    experimental(network)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

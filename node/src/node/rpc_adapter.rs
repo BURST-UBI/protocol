@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 /// Expose node admission queues and read views through the RPC callback trait.
 struct NodeBlockProcessor {
+    isolated_creator_bootstrap: bool,
     checkpoint_sync_status: Arc<crate::checkpoint_sync::tip::Published>,
     historical_lookup: crate::historical_lookup::Reader,
     recovery_store: Arc<LmdbStore>,
@@ -23,6 +24,9 @@ struct NodeBlockProcessor {
 }
 
 impl BlockProcessorCallback for NodeBlockProcessor {
+    fn isolated_creator_bootstrap(&self) -> bool {
+        self.isolated_creator_bootstrap
+    }
     fn bootstrap_creator(&self) -> Result<burst_types::WalletAddress, String> {
         Ok(crate::genesis_key::genesis_address(
             self.delegation_view.network,
@@ -236,6 +240,13 @@ impl BurstNode {
                 work_generator: Arc::new(WorkGenerator),
                 params: Arc::new(self.config.params.clone()),
                 block_processor: Arc::new(NodeBlockProcessor {
+                    isolated_creator_bootstrap: cfg!(feature = "private-testnet")
+                        && self.config.network == burst_types::NetworkId::Test
+                        && self.config.isolated_creator_bootstrap
+                        && self.config.enable_representative
+                        && burst_crypto::derive_address(&burst_crypto::public_from_private(
+                            &self.representative_key,
+                        )) == genesis_key::genesis_address(self.config.network),
                     checkpoint_sync_status: self
                         .connection_registry
                         .read()

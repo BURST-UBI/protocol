@@ -23,7 +23,7 @@ pub(crate) fn initialize(
     }
     batch.put_brn_meta(
         BootstrapPhase::KEY,
-        &BootstrapPhase::at_genesis(params.bootstrap_exit_threshold).encoding(),
+        &BootstrapPhase::at_genesis(params.effective_bootstrap_threshold()).encoding(),
     )
 }
 
@@ -44,7 +44,7 @@ pub(crate) fn observe(
         batch
             .verified_account_count()
             .map_err(|error| error.to_string())?,
-        params.bootstrap_exit_threshold,
+        params.effective_bootstrap_threshold(),
     );
     if phase != before {
         batch

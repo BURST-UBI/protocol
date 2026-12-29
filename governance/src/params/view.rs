@@ -23,6 +23,8 @@ pub struct ParameterValue {
     pub maximum: String,
     pub unit: Unit,
     pub legacy: bool,
+    /// Who can change this field: community governance, the creator, or genesis only.
+    pub authority: String,
 }
 
 pub fn snapshot(params: &ProtocolParams) -> Vec<ParameterValue> {
@@ -45,6 +47,12 @@ impl GovernableParam {
             current: current.to_string(),
             maximum: maximum.to_string(),
             unit,
+            authority: match self {
+                Self::CreatorHandoverRequired => "genesis",
+                Self::CreatorBootstrapEnabled => "creator",
+                _ => "community",
+            }
+            .into(),
             legacy: matches!(
                 self,
                 Self::GovernancePromotionDurationSecs

@@ -16,7 +16,10 @@ pub(crate) fn signing_key(
     ) {
         genesis
     } else {
-        &block.account
+        return block
+            .account_authority()
+            .map(|authority| authority.public_key)
+            .map_err(str::to_owned);
     };
     decode_address(signer.as_str())
         .map(PublicKey)

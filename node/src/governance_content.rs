@@ -5,7 +5,7 @@
 use burst_governance::{content::ContentManifest, ProposalContent};
 use burst_ledger::{BlockType, StateBlock};
 use burst_store_lmdb::LmdbWriteTransaction;
-use burst_types::{BlockHash, PublicKey};
+use burst_types::BlockHash;
 pub mod transfer;
 
 pub(crate) fn enabled(network: burst_types::NetworkId) -> bool {
@@ -33,10 +33,8 @@ pub fn authenticate(block: &StateBlock) -> Result<ContentManifest, String> {
     {
         return Err("invalid full-content proposal block".into());
     }
-    let public =
-        burst_crypto::decode_address(block.account.as_str()).ok_or("invalid proposal signer")?;
-    if !burst_crypto::verify_signature(block.hash.as_bytes(), &block.signature, &PublicKey(public))
-    {
+    let public = block.account_authority()?.public_key;
+    if !burst_crypto::verify_signature(block.hash.as_bytes(), &block.signature, &public) {
         return Err("invalid proposal content signature".into());
     }
     ContentManifest::from_block_fields(block.link, block.origin, block.transaction)

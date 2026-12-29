@@ -109,6 +109,13 @@ pub struct NodeConfig {
     /// Protocol parameters (loaded from genesis/governance, not TOML config).
     #[serde(skip)]
     pub params: ProtocolParams,
+    /// Genesis policy. All peers must use the same value for a new network.
+    #[serde(default)]
+    pub creator_handover_required: bool,
+    /// Trust this private Test creator node without a peer during manual bootstrap.
+    /// Requires the local creator representative and all voting weight delegated to it.
+    #[serde(default)]
+    pub isolated_creator_bootstrap: bool,
 
     /// Maximum number of peer connections.
     #[serde(default = "default_max_peers")]
@@ -418,6 +425,8 @@ impl Default for NodeConfig {
             data_dir: default_data_dir(),
             database_map_size_bytes: default_database_map_size_bytes(),
             params: ProtocolParams::default(),
+            creator_handover_required: false,
+            isolated_creator_bootstrap: false,
             max_peers: default_max_peers(),
             peer_limits: None,
             bandwidth_limits: Default::default(),

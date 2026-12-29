@@ -81,7 +81,7 @@ impl Ledger for DerivedLedger<'_> {
         self.bootstrap.observe(
             self.verified_account_count()
                 .map_err(|error| error.to_string())?,
-            params.bootstrap_exit_threshold,
+            params.effective_bootstrap_threshold(),
         );
         Ok(())
     }

@@ -1,6 +1,9 @@
 //! Bounded delegation operations carried by primary-signed account blocks.
 
-use super::{DelegatedBallot, Grant, KeyScope, Revocation};
+use super::{
+    authority::{AuthorityBinding, AuthorizedRevocation},
+    DelegatedBallot, Grant, KeyScope, Revocation,
+};
 use bincode::Options;
 use burst_types::{BlockHash, NetworkId, TxHash, WalletAddress};
 use serde::{Deserialize, Serialize};
@@ -18,6 +21,7 @@ pub enum DelegationOperation {
         ballot: DelegatedBallot,
         grant_block: BlockHash,
     },
+    AuthorizedRevoke(AuthorizedRevocation),
 }
 
 impl DelegationOperation {
@@ -25,8 +29,40 @@ impl DelegationOperation {
         match self {
             Self::Grant(value) => Some((value.network, value.genesis, &value.owner, &value.scope)),
             Self::Revoke(value) => Some((value.network, value.genesis, &value.owner, &value.scope)),
+            Self::AuthorizedRevoke(value) => {
+                let r = &value.revocation;
+                Some((r.network, r.genesis, &r.owner, &r.scope))
+            }
             Self::Ballot { .. } => None,
         }
+    }
+
+    /// Bind the detached proof to the authority of its containing account block.
+    pub fn validate_authority(
+        &self,
+        public_key: &burst_types::PublicKey,
+        generation: BlockHash,
+    ) -> Result<(), String> {
+        let expected = AuthorityBinding {
+            public_key: public_key.clone(),
+            generation,
+        };
+        let binding = match self {
+            Self::Grant(grant) => grant.authority_binding()?,
+            Self::AuthorizedRevoke(value) => Some(value.authority.clone()),
+            Self::Revoke(_) => None,
+            Self::Ballot { .. } => return Ok(()),
+        };
+        if let Some(binding) = binding {
+            if binding != expected {
+                return Err("delegation authority differs from account block".into());
+            }
+        } else if let Some((_, _, owner, _)) = self.identity() {
+            if burst_crypto::derive_address(public_key) != *owner || !generation.is_zero() {
+                return Err("legacy delegation needs the original account authority".into());
+            }
+        }
+        Ok(())
     }
 
     pub fn proposal(&self) -> Option<TxHash> {
@@ -44,6 +80,7 @@ impl DelegationOperation {
         match self {
             Self::Grant(value) => value.verify(),
             Self::Revoke(value) => value.verify(),
+            Self::AuthorizedRevoke(value) => value.verify(),
             Self::Ballot {
                 ballot,
                 grant_block,

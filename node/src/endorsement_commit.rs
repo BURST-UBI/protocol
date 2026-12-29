@@ -94,6 +94,7 @@ pub(crate) fn apply_staged(
     {
         return Err("wallet is already verified".into());
     }
+    crate::creator_unverify::require_settled_withdrawal(batch, block, &target)?;
     let bootstrap = crate::bootstrap_phase::observe(batch, params)?;
     if block.account == genesis
         && bootstrap == burst_verification::bootstrap::BootstrapPhase::Active
@@ -103,7 +104,7 @@ pub(crate) fn apply_staged(
                 &target,
                 &genesis,
                 count,
-                params.bootstrap_exit_threshold as u64,
+                params.effective_bootstrap_threshold() as u64,
                 block.timestamp,
             )
             .map_err(|e| e.to_string())?;
@@ -133,6 +134,7 @@ pub(crate) fn apply_staged(
                     block.timestamp,
                     brn,
                     trst,
+                    params.initial_verified_brn,
                 )?;
                 crate::verification_commit::dependencies::record_identity(
                     batch, &target, block.hash,

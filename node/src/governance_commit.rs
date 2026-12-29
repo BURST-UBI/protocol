@@ -148,7 +148,7 @@ impl CandidateGovernance {
                 .map_err(|e| e.to_string())?;
             // Key grants/ballots persist their scoped records in the ledger.
             // Only legacy edge operations mutate the aggregate delegation engine.
-            if block.delegation_payload.is_empty()
+            if block.operation_payload()?.is_empty()
                 && matches!(
                     block.block_type,
                     BlockType::Delegate | BlockType::RevokeDelegation
@@ -183,7 +183,7 @@ impl CandidateGovernance {
         block: &StateBlock,
         economic: &EconomicResult,
     ) -> Result<(), String> {
-        if !block.delegation_payload.is_empty() {
+        if !block.operation_payload()?.is_empty() {
             return self.apply_key_delegation(batch, block);
         }
         match block.block_type {
@@ -198,7 +198,7 @@ impl CandidateGovernance {
                     || bootstrap == burst_verification::bootstrap::BootstrapPhase::Complete
                     || !bootstrap.permits_creator(
                         batch.verified_account_count().map_err(|e| e.to_string())?,
-                        self.params.bootstrap_exit_threshold,
+                        self.params.effective_bootstrap_threshold(),
                     )
                 {
                     return Err(
@@ -348,9 +348,31 @@ impl CandidateGovernance {
                         )
                         .map_err(|error| error.to_string())?;
                 }
-                self.governance
-                    .submit_proposal(proposal, 0, account.state.is_verified(), &self.params)
-                    .map_err(|e| e.to_string())?;
+                if matches!(
+                    proposal.content,
+                    ProposalContent::ParameterChange {
+                        param: GovernableParam::CreatorBootstrapEnabled,
+                        ..
+                    }
+                ) {
+                    if batch.bootstrap_phase()?
+                        == burst_verification::bootstrap::BootstrapPhase::Complete
+                    {
+                        return Err("creator bootstrap authority has permanently ended".into());
+                    }
+                    self.governance
+                        .submit_creator_handover(
+                            proposal,
+                            &crate::genesis_key::genesis_address(self.network),
+                            account.state.is_verified(),
+                            &self.params,
+                        )
+                        .map_err(|e| e.to_string())?;
+                } else {
+                    self.governance
+                        .submit_proposal(proposal, 0, account.state.is_verified(), &self.params)
+                        .map_err(|e| e.to_string())?;
+                }
             }
             BlockType::GovernanceVote => {
                 let EconomicResult::GovernanceVote {

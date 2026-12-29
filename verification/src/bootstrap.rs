@@ -9,6 +9,8 @@ pub enum BootstrapPhase {
 }
 
 pub const MAX_BOOTSTRAP_HUMANS: u32 = 50;
+/// Internal policy value for creator-signed handover, not a numeric population limit.
+pub const MANUAL_BOOTSTRAP: u32 = u32::MAX;
 
 impl BootstrapPhase {
     pub const KEY: &'static [u8] = b"bootstrap_phase/v1";
@@ -20,13 +22,17 @@ impl BootstrapPhase {
     }
 
     pub fn observe(&mut self, verified_count: u64, threshold: u32) {
-        if verified_count >= u64::from(threshold.min(MAX_BOOTSTRAP_HUMANS)) {
+        if threshold != MANUAL_BOOTSTRAP
+            && verified_count >= u64::from(threshold.min(MAX_BOOTSTRAP_HUMANS))
+        {
             *self = Self::Complete;
         }
     }
 
     pub fn permits_creator(self, verified_count: u64, threshold: u32) -> bool {
-        self == Self::Active && verified_count < u64::from(threshold.min(MAX_BOOTSTRAP_HUMANS))
+        self == Self::Active
+            && (threshold == MANUAL_BOOTSTRAP
+                || verified_count < u64::from(threshold.min(MAX_BOOTSTRAP_HUMANS)))
     }
 
     pub fn encoding(self) -> [u8; 2] {
@@ -48,6 +54,20 @@ impl BootstrapPhase {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_handover_ignores_population_and_never_reopens() {
+        let mut phase = BootstrapPhase::at_genesis(MANUAL_BOOTSTRAP);
+        for count in [1, 49, 50, 51, u64::MAX] {
+            phase.observe(count, MANUAL_BOOTSTRAP);
+            assert!(phase.permits_creator(count, MANUAL_BOOTSTRAP));
+        }
+        phase.observe(51, 0);
+        let mut restored = BootstrapPhase::decode(Some(&phase.encoding())).unwrap();
+        restored.observe(1, MANUAL_BOOTSTRAP);
+        assert_eq!(restored, BootstrapPhase::Complete);
+        assert!(!restored.permits_creator(1, MANUAL_BOOTSTRAP));
+    }
 
     #[test]
     fn bootstrap_exit_survives_revocation_parameter_changes_and_serialization() {
