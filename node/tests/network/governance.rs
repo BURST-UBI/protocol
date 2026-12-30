@@ -1113,14 +1113,13 @@ async fn account_key_rotation_preserves_wallet_and_replays_on_fresh_peer() {
     }
 }
 
-#[cfg(feature = "experimental-testnet")]
 #[test]
-fn account_key_rotation_is_rejected_on_live_even_in_experimental_builds() {
+fn account_key_rotation_is_admitted_on_live() {
     use burst_wallet_core::account_rotation;
     let old = burst_crypto::keypair_from_seed(&[61; 32]);
     let new = burst_crypto::keypair_from_seed(&[62; 32]);
     let previous = burst_ledger::legacy_genesis_fixture(&burst_ledger::GenesisConfig {
-        network: NetworkId::Dev,
+        network: NetworkId::Live,
         creator: burst_crypto::derive_address(&old.public),
     });
     let epoch = burst_types::BlockHash::new([7; 32]);
@@ -1135,15 +1134,16 @@ fn account_key_rotation_is_rejected_on_live_even_in_experimental_builds() {
     let proof = account_rotation::approve(&draft, &new).unwrap();
     let signed = account_rotation::authorize(draft, &previous, &proof, &old).unwrap();
     signed.validate_format().unwrap();
+    // BlockProcessor::new uses Live. Supply the authenticated predecessor frontier;
+    // this assertion covers admission, not durable economic confirmation.
     let mut processor = burst_node::block_processor::BlockProcessor::new(0, epoch);
     let mut frontier = burst_ledger::DagFrontier::new();
+    frontier.update(previous.account.clone(), previous.hash);
     assert_eq!(
         processor.process(&signed, &mut frontier),
-        burst_node::block_processor::ProcessResult::Rejected(
-            "account key rotation is not enabled on this network".into()
-        )
+        burst_node::block_processor::ProcessResult::Accepted
     );
-    assert!(frontier.get_head(&signed.account).is_none());
+    assert_eq!(frontier.get_head(&signed.account), Some(&signed.hash));
     assert_eq!(processor.unchecked_count(), 0);
 }
 

@@ -6,7 +6,7 @@ license.workspace = true
 description = "DAG block-lattice ledger — account chains, state blocks, pruning"
 
 [features]
-# Development format only. Network activation is a separate node release gate.
+# Compatibility feature name. Account authority is now enabled in standard builds.
 experimental-account-authority = []
 
 [dependencies]

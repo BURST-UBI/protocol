@@ -239,6 +239,8 @@ mod tests {
             wire_version: burst_types::PROTOCOL_VERSION,
         };
         assert!(handshake.supports_current_protocol());
+        handshake.block_version = burst_ledger::CURRENT_BLOCK_VERSION;
+        assert!(!handshake.supports_current_protocol());
         handshake.block_version = 1;
         assert!(!handshake.supports_current_protocol());
         handshake.block_version = burst_ledger::SUPPORTED_BLOCK_VERSION + 1;
