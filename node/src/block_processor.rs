@@ -1028,7 +1028,7 @@ mod tests {
             (0, "unsupported block version"),
             (
                 burst_ledger::account_authority::AUTHORITY_BLOCK_VERSION,
-                "account key rotation is not enabled on this network",
+                "missing account authority envelope",
             ),
             (
                 burst_ledger::account_authority::AUTHORITY_BLOCK_VERSION + 1,

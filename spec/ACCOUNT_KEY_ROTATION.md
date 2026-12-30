@@ -1,14 +1,17 @@
 # Account key rotation: implementation boundary
 
-Status: implemented behind `account-authority` / `experimental-testnet`.
+Status: account authority is supported in standard builds on Live, Test and Dev.
 Version 9 encoding remains unchanged. Version 10 introduces account authority;
-Live rejects it. Compatible binaries are required on the same network.
+all builds advertise version 10 support and require compatible peers. The former
+`account-authority` and `experimental-account-authority` feature names remain
+compatibility aliases, not activation requirements.
 
 Validation covers replacement-key payments, merger provenance, certified
 governance, scoped delegation, restart, fresh observer synchronization and
 sparse authenticated snapshot recovery. Wallet SDK recovery tests cover the
-stable account descriptor and encrypted replacement key. This is experimental
-Dev/Test functionality, not a Live activation or a desktop-wallet release.
+stable account descriptor and encrypted replacement key. This is a fresh-network
+protocol baseline. It does not rotate existing keys, execute creator handover,
+change a deployment's network identity or publish a desktop-wallet release.
 
 ## Required behavior
 
@@ -41,8 +44,8 @@ this operation as private-key revocation or build a custody-release UI on it.
 
 Account admission, payment transitions, governance content and fork replay now
 use the block's versioned account authority and predecessor continuity. The
-experimental version is rejected on Live. Snapshot recovery retains the authority in authenticated account state. Scoped
-delegation binds the stable owner, current authority generation and recipient.
+version-10 format is accepted on Live as well as Dev/Test. Snapshot recovery
+retains the authority in authenticated account state. Scoped delegation binds the stable owner, current authority generation and recipient.
 
 Representative wire votes and checkpoint certificates continue to use their
 separate node identity. Test networks must give each representative identity a
@@ -81,11 +84,12 @@ The old node identity retains only weight still delegated to it; it gains no
 authority to spend or author governance actions for a rotated account. Pinned
 bootstrap creator authority is also separate and ends through creator handover.
 
-Define version negotiation and activation before changing serialized blocks,
-rosters or certificates. Older binaries cannot validate a new authorization rule
-merely because the new node exposes the same RPC. Keep feature claims disabled
-until the complete boundary is implemented and validated. Preserve the existing
-live ledger during development.
+The peer handshake authenticates the supported block version and rejects peers
+that do not advertise the same version. This release establishes version 10 as
+the baseline for fresh networks; it does not supply an in-place activation
+procedure for a pre-existing version-9 network. RPC compatibility alone does not
+establish consensus compatibility. Genesis and unrotated version-9 blocks retain
+their original encoding; rotation moves an account to version-10 authority.
 
 ## Custody integration
 
@@ -116,7 +120,7 @@ must not cause the application to silently restore custody.
 | Scoped governance | Rotated owner grants/revocations and grants encrypted to a rotated recipient; stable identities retained |
 | Snapshot | Authenticated compact state, absent original rotation body, restart and replacement-key payment |
 | Recovery | Signed stable-account descriptor, encrypted keystore, wrong-password and metadata-change rejection |
-| Release policy | Experimental account blocks rejected on Live |
+| Release policy | Standard builds support authority; valid rotation is admitted on Live and incompatible peer versions are rejected |
 
 The focused tests live in `ledger/src/account_authority/tests.rs`,
 `governance/src/signing_delegation/authority.rs`,
@@ -130,4 +134,8 @@ from the exported ledger; `NodeConfig` intentionally does not serialize them.
 Before expensive validation, follow `VALIDATION_WORKFLOW.md`, record exact
 source inputs and use the existing limited runner and receipt tool. Custodian
 integration and wallet packaging require their own end-to-end qualification.
-Upgrading a private Test deployment does not activate this feature on Live.
+Account authority does not require `experimental-testnet`. That feature is still
+used by integration fixtures exercising separately gated governance operations.
+Upgrading a private Test deployment does not change its network identity to Live.
+A Live deployment must use its intended genesis, production signing configuration
+and supported wallet recovery flow; no creator handover is performed by upgrade.

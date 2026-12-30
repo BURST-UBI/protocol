@@ -7,7 +7,8 @@ use crate::{BlockType, StateBlock};
 use burst_types::{BlockHash, PublicKey, Signature};
 
 pub const AUTHORITY_BLOCK_VERSION: u8 = 10;
-pub const ACCOUNT_AUTHORITY_ENABLED: bool = cfg!(feature = "experimental-account-authority");
+/// Account authority is part of the fresh-network baseline, including Live.
+pub const ACCOUNT_AUTHORITY_ENABLED: bool = true;
 const PREFIX: &[u8] = b"BURST/account-authority/v1\0";
 const HEADER: usize = PREFIX.len() + 64;
 
