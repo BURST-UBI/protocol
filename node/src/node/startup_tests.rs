@@ -40,7 +40,7 @@ async fn outbound_rejects_a_listener_claiming_an_unproved_identity() {
             params_hash: context.params_hash,
             network_id: context.network,
             peering_port: 0,
-            block_version: CURRENT_BLOCK_VERSION,
+            block_version: burst_ledger::SUPPORTED_BLOCK_VERSION,
             wire_version: burst_types::PROTOCOL_VERSION,
         };
         let server = tokio::spawn(async move {
@@ -1102,7 +1102,7 @@ async fn recovery_listener_serves_proofs_before_restoration_and_cleans_up_on_fai
                 params_hash: challenge.params_hash,
                 network_id: challenge.network_id,
                 peering_port: 0,
-                block_version: CURRENT_BLOCK_VERSION,
+                block_version: burst_ledger::SUPPORTED_BLOCK_VERSION,
                 wire_version: burst_types::PROTOCOL_VERSION,
             };
             response.cookie_signature = Some(
@@ -1155,7 +1155,7 @@ async fn recovery_listener_serves_proofs_before_restoration_and_cleans_up_on_fai
             params_hash: challenge.params_hash,
             network_id: challenge.network_id,
             peering_port: 0,
-            block_version: CURRENT_BLOCK_VERSION,
+            block_version: burst_ledger::SUPPORTED_BLOCK_VERSION,
             wire_version: burst_types::PROTOCOL_VERSION,
         };
         response.cookie_signature = Some(
