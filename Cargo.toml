@@ -64,7 +64,7 @@ sha2 = "0.10"
 blst = "0.3"
 
 # Storage
-imbl = "=7.0.2"
+imbl = "=7.1.0"
 heed = "0.20"
 bincode = "1"
 
